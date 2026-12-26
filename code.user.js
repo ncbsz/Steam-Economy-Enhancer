@@ -4,7 +4,7 @@
 // @namespace    https://github.com/Nuklon
 // @author       Nuklon, ncbsz (中文版维护)
 // @license      MIT
-// @version      7.3.2.2
+// @version      7.3.2.3
 // @description  增强 Steam 库存、市场和交易报价页面（简体中文汉化版）。
 // @match        https://steamcommunity.com/id/*/inventory*
 // @match        https://steamcommunity.com/profiles/*/inventory*
@@ -72,6 +72,7 @@
     };
     const batchStopHandlers = [];
     const batchRetryTimers = new Set();
+    const marketListingRemovedCallbacks = [];
 
     const enableConsoleLog = false;
 
@@ -2680,6 +2681,7 @@
                 <a class="btn_green_white_innerfade btn_medium_wide sell_all"><span>出售全部物品</span></a>
                 <a class="btn_green_white_innerfade btn_medium_wide sell_all_duplicates"><span>出售全部重复物品</span></a>
                 <a class="btn_green_white_innerfade btn_medium_wide custom_sell_duplicates"><span>自定义价出售重复物品</span></a>
+                <a class="btn_darkblue_white_innerfade btn_medium_wide cancel_market_listings"><span>一键撤销市场挂单</span></a>
                 <a class="btn_green_white_innerfade btn_medium_wide sell_selected" style="display:none"><span>出售所选物品</span></a>
                 <a class="btn_green_white_innerfade btn_medium_wide sell_manual" style="display:none"><span>手动出售</span></a>
             `;
@@ -2736,6 +2738,7 @@
                 $('.sell_selected').on('click', '*', sellSelectedItems);
                 $('.sell_all_duplicates').on('click', '*', sellAllDuplicateItems);
                 $('.custom_sell_duplicates').on('click', '*', openCustomDuplicateSellDialog);
+                $('.cancel_market_listings').on('click', '*', openCancelMarketListingsDialog);
                 $('.gem_all_duplicates').on('click', '*', gemAllDuplicateItems);
                 $('.sell_manual').on('click', '*', sellSelectedItemsManually);
                 $('.sell_all_cards').on('click', '*', sellAllCards);
@@ -3997,6 +4000,21 @@
             }
         }
 
+        marketListingRemovedCallbacks.push((listingid) => {
+            const rowEl = document.getElementById(`mylisting_${listingid}`);
+            if (rowEl != null) {
+                $('.actual_content', rowEl).css('background', COLOR_SUCCESS);
+            }
+            removeListingFromLists(listingid);
+            if (marketLists.length > 0) {
+                const numberOfListings = marketLists[0].size;
+                if (numberOfListings > 0) {
+                    $('#my_market_selllistings_number').text(numberOfListings.toString());
+                    $('#my_market_activelistings_number').text(numberOfListings.toString());
+                }
+            }
+        });
+
         // Initialize the market UI.
         function initializeMarketUI() {
             $('.market_header_text').append('<progress id="see_market_progress" value="1" max="1" hidden>');
@@ -4024,6 +4042,9 @@
                 </a>
                 <a class="item_market_action_button item_market_action_button_green select_overpriced market_listing_button">
                     <span class="item_market_action_button_contents">选择定价过高项</span>
+                </a>
+                <a class="item_market_action_button item_market_action_button_green cancel_market_listings market_listing_button">
+                    <span class="item_market_action_button_contents">一键撤销挂单</span>
                 </a>
             </div>`);
 
@@ -4285,6 +4306,7 @@
             $('#see_settings').remove();
             $('#global_action_menu').prepend('<span id="see_settings"><a href="javascript:void(0)">⬖ Steam 经济增强器</a></span>');
             $('#see_settings').on('click', '*', () => openSettings());
+            $('.cancel_market_listings').on('click', '*', openCancelMarketListingsDialog);
 
             processMarketListings();
             initializeMarketHistoryUI();
@@ -4780,6 +4802,17 @@
         .see_dup_summary { font-size: 12px; color: #c7d5e0; }
         .see_dup_actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; flex: 0 0 auto; }
 
+        .see_cancel_toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-top: 12px; flex: 0 0 auto; }
+        .see_cancel_mode_label { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: #c7d5e0; cursor: pointer; }
+        .see_cancel_mode_label input { accent-color: #3571a5; cursor: pointer; }
+        .see_cancel_search { background: #0e1621; border: 1px solid #2a475e; border-radius: 2px; color: #ffffff; padding: 6px 8px; font-size: 12px; width: 200px; max-width: 100%; box-sizing: border-box; margin-left: auto; }
+        .see_cancel_search::placeholder { color: #6f7d8c; }
+        .see_cancel_header, .see_cancel_row { grid-template-columns: 24px minmax(0, 1fr) 100px; }
+        .see_cancel_item { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+        .see_dup_game_name { color: #8f98a0; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .see_cancel_loading { margin-top: 14px; padding: 26px 10px; text-align: center; color: #8f98a0; font-size: 13px; background: rgba(0, 0, 0, 0.18); border: 1px dashed #2a475e; border-radius: 3px; }
+        .see_modal_button:disabled { opacity: 0.45; cursor: not-allowed; filter: none; }
+
         .see_batch_bar { position: fixed; right: 16px; bottom: 16px; z-index: 99999; max-width: min(520px, calc(100vw - 32px)); display: flex; align-items: center; gap: 10px; padding: 10px 12px; background: rgba(23, 35, 48, 0.96); border: 1px solid #2a475e; border-radius: 4px; color: #c7d5e0; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45); font-family: "Motiva Sans", Arial, sans-serif; }
         .see_batch_bar[hidden] { display: none; }
         .see_batch_bar_text { font-size: 12px; line-height: 1.5; word-break: break-word; }
@@ -5231,6 +5264,510 @@
             if (rows.length > 0) {
                 rows[0].checkbox.focus();
             }
+        });
+    }
+
+    function fetchAllMarketListingsForCancel() {
+        return new Promise((resolve, reject) => {
+            const allListings = [];
+            const seenIds = new Set();
+            const maxPages = 20;
+            let start = 0;
+            let pageCount = 0;
+            let truncated = false;
+
+            const fetchPage = () => {
+                request(
+                    `${window.location.origin}/market/mylistings`,
+                    {
+                        method: 'GET',
+                        data: {
+                            count: 100,
+                            start
+                        },
+                        responseType: 'json'
+                    },
+                    (error, data) => {
+                        if (error || !data?.success) {
+                            reject(error || new Error('接口未返回成功状态'));
+                            return;
+                        }
+
+                        const parsedNodes = $.parseHTML(data.results_html || '') || [];
+                        const $parsedNodes = $(parsedNodes);
+                        const rows = $parsedNodes.filter('.market_listing_row').add($parsedNodes.find('.market_listing_row'));
+                        const rawCount = rows.length;
+
+                        rows.each(function () {
+                            const $row = $(this);
+                            const rowId = $row.attr('id') || '';
+                            const nameEl = $row.find('.market_listing_item_name').first();
+                            const nameId = nameEl.attr('id') || '';
+                            const actionHref = ($row.find('.item_market_action_button').attr('href') || '').toLowerCase();
+                            const combinedId = `${rowId} ${nameId}`;
+
+                            // 仅处理可立即撤销的出售挂单；待确认挂单与求购单跳过。
+                            if (/buyorder/i.test(combinedId) || actionHref.includes('cancelbuyorder') || actionHref.includes('cancelmarketbuyorder')) {
+                                return;
+                            }
+                            if (actionHref.includes('cancelmarketlistingconfirmation')) {
+                                return;
+                            }
+                            if ($row.find('.market_listing_buyorder_qty').length > 0) {
+                                return;
+                            }
+
+                            const idMatch = combinedId.match(/(?:mylisting_|mybuyorder_|mbuyorder_)(\d+)/) || combinedId.match(/\b(\d+)\b/);
+                            if (!idMatch) {
+                                return;
+                            }
+
+                            const listingid = idMatch[1];
+                            if (seenIds.has(listingid)) {
+                                return;
+                            }
+
+                            const nameLink = $row.find('.market_listing_item_name_link').first();
+                            const itemName = (nameLink.text() || nameEl.text() || '').trim();
+                            if (!itemName) {
+                                return;
+                            }
+
+                            const gameName = ($row.find('.market_listing_game_name').first().text() || '').trim();
+                            const listingHref = nameLink.attr('href') || '';
+                            const key = listingHref || `${gameName}|${itemName}`;
+
+                            seenIds.add(listingid);
+                            allListings.push({ listingid, name: itemName, gameName, key });
+                        });
+
+                        pageCount++;
+                        if (rawCount < 100) {
+                            resolve({ listings: allListings, truncated });
+                            return;
+                        }
+                        if (pageCount >= maxPages) {
+                            truncated = true;
+                            resolve({ listings: allListings, truncated });
+                            return;
+                        }
+
+                        start += 100;
+                        fetchPage();
+                    }
+                );
+            };
+
+            fetchPage();
+        });
+    }
+
+    // 一键撤销挂单选择弹窗：支持「单件商品」单选与「多种商品」多选。
+    function showCancelListingsDialog() {
+        return new Promise((resolve) => {
+            let settled = false;
+            let mode = 'single';
+            const rows = [];
+
+            const overlay = document.createElement('div');
+            overlay.className = 'see_modal_overlay';
+
+            const dialog = document.createElement('div');
+            dialog.className = 'see_modal see_modal_wide';
+            dialog.setAttribute('role', 'dialog');
+            dialog.setAttribute('aria-modal', 'true');
+
+            const title = document.createElement('div');
+            title.className = 'see_modal_title';
+            title.textContent = '一键撤销市场挂单';
+
+            const description = document.createElement('div');
+            description.className = 'see_modal_message';
+            description.textContent = '选择要撤销的出售挂单范围：可只处理单件商品，也可同时选择多种商品。撤销后挂单会立即下架、物品退回库存，操作不可撤销；待确认挂单与求购单不在列表中。';
+
+            const loading = document.createElement('div');
+            loading.className = 'see_cancel_loading';
+            loading.textContent = '正在读取当前市场挂单，请稍候…';
+
+            const modeBar = document.createElement('div');
+            modeBar.className = 'see_cancel_toolbar';
+            modeBar.hidden = true;
+
+            const singleLabel = document.createElement('label');
+            singleLabel.className = 'see_cancel_mode_label';
+            const singleRadio = document.createElement('input');
+            singleRadio.type = 'radio';
+            singleRadio.name = 'see_cancel_mode';
+            singleRadio.value = 'single';
+            singleRadio.checked = true;
+            singleLabel.appendChild(singleRadio);
+            singleLabel.appendChild(document.createTextNode('单件商品'));
+
+            const multiLabel = document.createElement('label');
+            multiLabel.className = 'see_cancel_mode_label';
+            const multiRadio = document.createElement('input');
+            multiRadio.type = 'radio';
+            multiRadio.name = 'see_cancel_mode';
+            multiRadio.value = 'multi';
+            multiLabel.appendChild(multiRadio);
+            multiLabel.appendChild(document.createTextNode('多种商品'));
+
+            const selectAllButton = document.createElement('button');
+            selectAllButton.type = 'button';
+            selectAllButton.className = 'see_modal_button see_modal_button_secondary see_modal_button_small';
+            selectAllButton.textContent = '全选';
+            selectAllButton.hidden = true;
+
+            const searchInput = document.createElement('input');
+            searchInput.type = 'search';
+            searchInput.placeholder = '搜索物品名或游戏名…';
+            searchInput.className = 'see_cancel_search';
+            searchInput.setAttribute('aria-label', '搜索市场挂单物品');
+
+            modeBar.appendChild(singleLabel);
+            modeBar.appendChild(multiLabel);
+            modeBar.appendChild(selectAllButton);
+            modeBar.appendChild(searchInput);
+
+            const table = document.createElement('div');
+            table.className = 'see_dup_table';
+            table.hidden = true;
+
+            const header = document.createElement('div');
+            header.className = 'see_dup_header see_cancel_header';
+            ['', '商品', '挂单数'].forEach((text) => {
+                const cell = document.createElement('div');
+                cell.textContent = text;
+                header.appendChild(cell);
+            });
+
+            const rowsContainer = document.createElement('div');
+            rowsContainer.className = 'see_dup_rows';
+            table.appendChild(header);
+            table.appendChild(rowsContainer);
+
+            const footer = document.createElement('div');
+            footer.className = 'see_dup_footer';
+
+            const summary = document.createElement('div');
+            summary.className = 'see_dup_summary';
+            summary.setAttribute('aria-live', 'polite');
+            footer.appendChild(summary);
+
+            const hint = document.createElement('div');
+            hint.className = 'see_dup_hint';
+            hint.setAttribute('aria-live', 'polite');
+
+            const actions = document.createElement('div');
+            actions.className = 'see_dup_actions';
+
+            const cancelButton = document.createElement('button');
+            cancelButton.type = 'button';
+            cancelButton.className = 'see_modal_button see_modal_button_secondary';
+            cancelButton.textContent = '取消';
+
+            const confirmButton = document.createElement('button');
+            confirmButton.type = 'button';
+            confirmButton.className = 'see_modal_button see_modal_button_danger';
+            confirmButton.textContent = '撤销所选挂单';
+            confirmButton.disabled = true;
+
+            actions.appendChild(cancelButton);
+            actions.appendChild(confirmButton);
+
+            dialog.appendChild(title);
+            dialog.appendChild(description);
+            dialog.appendChild(loading);
+            dialog.appendChild(modeBar);
+            dialog.appendChild(table);
+            dialog.appendChild(footer);
+            dialog.appendChild(hint);
+            dialog.appendChild(actions);
+            overlay.appendChild(dialog);
+
+            const close = (result) => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                document.removeEventListener('keydown', onKeyDown, true);
+                overlay.remove();
+                resolve(result);
+            };
+
+            const onKeyDown = (event) => {
+                if (event.key === 'Escape') {
+                    event.preventDefault();
+                    close(null);
+                }
+            };
+
+            const getVisibleRows = () => rows.filter((row) => row.rowEl.style.display !== 'none');
+
+            const updateSummary = () => {
+                const checkedRows = rows.filter((row) => row.checkbox.checked);
+                let listingCount = 0;
+                checkedRows.forEach((row) => {
+                    listingCount += row.group.listings.length;
+                });
+
+                summary.textContent = `已选 ${checkedRows.length} 种商品，共 ${listingCount} 个挂单`;
+                const visibleRows = getVisibleRows();
+                const allVisibleChecked = visibleRows.length > 0 && visibleRows.every((row) => row.checkbox.checked);
+                selectAllButton.textContent = allVisibleChecked ? '取消全选' : '全选';
+                confirmButton.disabled = checkedRows.length === 0;
+            };
+
+            const applyMode = (newMode) => {
+                mode = newMode;
+                const checkedRows = rows.filter((row) => row.checkbox.checked);
+
+                rows.forEach((row) => {
+                    row.checkbox.type = mode === 'single' ? 'radio' : 'checkbox';
+                    if (mode === 'single') {
+                        row.checkbox.name = 'see_cancel_item';
+                    } else {
+                        row.checkbox.removeAttribute('name');
+                    }
+                    row.checkbox.checked = false;
+                });
+
+                if (mode === 'single') {
+                    if (checkedRows.length > 0) {
+                        checkedRows[0].checkbox.checked = true;
+                    }
+                    selectAllButton.hidden = true;
+                } else {
+                    checkedRows.forEach((row) => {
+                        row.checkbox.checked = true;
+                    });
+                    selectAllButton.hidden = false;
+                }
+
+                hint.textContent = '';
+                updateSummary();
+            };
+
+            singleRadio.addEventListener('change', () => {
+                if (singleRadio.checked) {
+                    applyMode('single');
+                }
+            });
+            multiRadio.addEventListener('change', () => {
+                if (multiRadio.checked) {
+                    applyMode('multi');
+                }
+            });
+
+            selectAllButton.addEventListener('click', () => {
+                const visibleRows = getVisibleRows();
+                const allChecked = visibleRows.length > 0 && visibleRows.every((row) => row.checkbox.checked);
+                visibleRows.forEach((row) => {
+                    row.checkbox.checked = !allChecked;
+                });
+                hint.textContent = '';
+                updateSummary();
+            });
+
+            searchInput.addEventListener('input', () => {
+                const keyword = searchInput.value.trim().toLowerCase();
+                rows.forEach((row) => {
+                    row.rowEl.style.display = !keyword || row.searchText.includes(keyword) ? '' : 'none';
+                });
+                updateSummary();
+            });
+
+            cancelButton.addEventListener('click', () => close(null));
+            overlay.addEventListener('mousedown', (event) => {
+                if (event.target === overlay) {
+                    close(null);
+                }
+            });
+            confirmButton.addEventListener('click', () => {
+                const checkedRows = rows.filter((row) => row.checkbox.checked);
+                if (checkedRows.length === 0) {
+                    hint.textContent = '请先选择要撤销的单件商品或多种商品。';
+                    return;
+                }
+
+                const listingIds = [];
+                checkedRows.forEach((row) => {
+                    row.group.listings.forEach((listing) => {
+                        if (!listingIds.includes(listing.listingid)) {
+                            listingIds.push(listing.listingid);
+                        }
+                    });
+                });
+
+                if (listingIds.length === 0) {
+                    hint.textContent = '所选商品没有可撤销的挂单。';
+                    return;
+                }
+
+                close({ listingIds });
+            });
+
+            document.addEventListener('keydown', onKeyDown, true);
+            document.body.appendChild(overlay);
+
+            fetchAllMarketListingsForCancel().then((result) => {
+                if (settled) {
+                    return;
+                }
+
+                loading.remove();
+
+                if (!result.listings.length) {
+                    const empty = document.createElement('div');
+                    empty.className = 'see_cancel_loading';
+                    empty.textContent = '当前没有可撤销的出售挂单（待确认挂单与求购单不在列表中）。';
+                    dialog.insertBefore(empty, footer);
+                    cancelButton.textContent = '关闭';
+                    confirmButton.disabled = true;
+                    return;
+                }
+
+                if (result.truncated) {
+                    description.textContent += '（挂单数量较多，仅读取了前 2000 个）';
+                }
+
+                const groupMap = new Map();
+                result.listings.forEach((listing) => {
+                    if (!groupMap.has(listing.key)) {
+                        groupMap.set(listing.key, {
+                            key: listing.key,
+                            name: listing.name,
+                            gameName: listing.gameName,
+                            listings: []
+                        });
+                    }
+                    groupMap.get(listing.key).listings.push(listing);
+                });
+
+                const groups = Array.from(groupMap.values()).sort((a, b) => {
+                    return a.name.localeCompare(b.name, 'zh-Hans-CN') ||
+                        a.gameName.localeCompare(b.gameName, 'zh-Hans-CN');
+                });
+
+                groups.forEach((group) => {
+                    const rowEl = document.createElement('div');
+                    rowEl.className = 'see_dup_row see_cancel_row';
+
+                    const checkbox = document.createElement('input');
+                    checkbox.type = 'radio';
+                    checkbox.name = 'see_cancel_item';
+                    checkbox.className = 'see_dup_check see_cancel_check';
+                    checkbox.setAttribute('aria-label', `选择 ${group.name}`);
+
+                    const itemWrap = document.createElement('div');
+                    itemWrap.className = 'see_cancel_item';
+
+                    const nameEl = document.createElement('div');
+                    nameEl.className = 'see_dup_name';
+                    nameEl.textContent = group.name;
+                    nameEl.title = group.name;
+
+                    const gameEl = document.createElement('div');
+                    gameEl.className = 'see_dup_game_name';
+                    gameEl.textContent = group.gameName || 'Steam 市场';
+                    gameEl.title = gameEl.textContent;
+
+                    itemWrap.appendChild(nameEl);
+                    itemWrap.appendChild(gameEl);
+
+                    const countEl = document.createElement('div');
+                    countEl.className = 'see_dup_count';
+                    countEl.textContent = `${group.listings.length} 个挂单`;
+
+                    rowEl.appendChild(checkbox);
+                    rowEl.appendChild(itemWrap);
+                    rowEl.appendChild(countEl);
+                    rowsContainer.appendChild(rowEl);
+
+                    const row = {
+                        group,
+                        rowEl,
+                        checkbox,
+                        searchText: `${group.name} ${group.gameName || ''}`.toLowerCase()
+                    };
+                    rows.push(row);
+
+                    checkbox.addEventListener('change', () => {
+                        hint.textContent = '';
+                        updateSummary();
+                    });
+                });
+
+                modeBar.hidden = false;
+                table.hidden = false;
+                updateSummary();
+            }).catch((error) => {
+                if (settled) {
+                    return;
+                }
+                loading.remove();
+                const errorEl = document.createElement('div');
+                errorEl.className = 'see_cancel_loading';
+                errorEl.textContent = `读取市场挂单失败：${error && error.message ? error.message : '未知错误'}。请确认已登录后重试。`;
+                dialog.insertBefore(errorEl, footer);
+                cancelButton.textContent = '关闭';
+                confirmButton.disabled = true;
+            });
+
+            document.body.appendChild(overlay);
+        });
+    }
+
+    function cancelMarketListings(listingIds) {
+        if (!listingIds || listingIds.length === 0 || isBatchBusy()) {
+            return;
+        }
+
+        beginBatch('cancelListings', '撤销市场挂单', listingIds.length);
+        let index = 0;
+
+        const runNext = () => {
+            if (batchState.stopped || request.stopped) {
+                finishBatch(true);
+                return;
+            }
+
+            if (index >= listingIds.length) {
+                finishBatch(false);
+                return;
+            }
+
+            const listingid = listingIds[index++];
+            market.removeListing(listingid, false, (errorRemove) => {
+                if (!errorRemove) {
+                    recordBatchResult('success');
+                    marketListingRemovedCallbacks.forEach((callback) => {
+                        try {
+                            callback(listingid);
+                        } catch (e) {
+                            logConsole(`Failed to update market DOM for listing ${listingid}: ${e}`);
+                        }
+                    });
+                } else {
+                    recordBatchResult('failed');
+                }
+                runNext();
+            });
+        };
+
+        runNext();
+    }
+
+    function openCancelMarketListingsDialog() {
+        if (isBatchBusy()) {
+            return;
+        }
+
+        showCancelListingsDialog().then((selection) => {
+            if (selection == null || selection.listingIds.length === 0) {
+                return;
+            }
+            cancelMarketListings(selection.listingIds);
         });
     }
 
