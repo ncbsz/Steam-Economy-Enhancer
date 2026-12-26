@@ -4,7 +4,7 @@
 // @namespace    https://github.com/Nuklon
 // @author       Nuklon, ncbsz (中文版维护)
 // @license      MIT
-// @version      7.3.2.1
+// @version      7.3.2.2
 // @description  增强 Steam 库存、市场和交易报价页面（简体中文汉化版）。
 // @match        https://steamcommunity.com/id/*/inventory*
 // @match        https://steamcommunity.com/profiles/*/inventory*
@@ -1434,6 +1434,7 @@
         const sellQueue = async.queue(
             (task, next) => {
                 if (batchState.stopped) {
+                    task.item.queued = null;
                     next();
                     return;
                 }
@@ -1446,7 +1447,7 @@
                 const itemNameWithAmount = task.item.amount == 1 ? itemName : `${task.item.amount}x ${itemName}`;
                 const padLeft = `${padLeftZero(`${totalNumberOfProcessedQueueItems}`, digits)} / ${totalNumberOfQueuedItems}`;
 
-                if (getSettingWithDefault(SETTING_PRICE_MIN_LIST_PRICE) * 100 >= market.getPriceIncludingFees(task.sellPrice)) {
+                if (!task.customPrice && getSettingWithDefault(SETTING_PRICE_MIN_LIST_PRICE) * 100 >= market.getPriceIncludingFees(task.sellPrice)) {
                     logDOM(`${padLeft} - ${itemNameWithAmount} 因价格低于“最低上架价”设置而未上架。`);
                     $(`#${task.item.appid}_${task.item.contextid}_${itemId}`).css('background', COLOR_PRICE_NOT_CHECKED);
                     if (task.countForBatch) {
@@ -1499,6 +1500,7 @@
                         if (task.countForBatch) {
                             recordBatchResult('failed');
                         }
+                        task.item.queued = null;
 
                         callback();
                     }
@@ -1695,6 +1697,7 @@
         let scrapFailedRequests = 0;
         const scrapQueue = async.queue((item, next) => {
             if (batchState.stopped) {
+                item.queued = null;
                 next();
                 return;
             }
@@ -1740,6 +1743,7 @@
                         logDOM(`${padLeft} - ${itemName} 未能分解为宝珠：缺少宝珠数量信息。`);
 
                         $(`#${item.appid}_${item.contextid}_${itemId}`).css('background', COLOR_ERROR);
+                        item.queued = null;
                         recordBatchResult('failed');
                         return callback(false);
                     }
@@ -1754,6 +1758,7 @@
                                 logDOM(`${padLeft} - ${itemName} 未能分解为宝珠：未知错误。`);
 
                                 $(`#${item.appid}_${item.contextid}_${itemId}`).css('background', COLOR_ERROR);
+                                item.queued = null;
                                 recordBatchResult('failed');
                                 return callback(false);
                             }
@@ -1778,6 +1783,7 @@
         let boosterFailedRequests = 0;
         const boosterQueue = async.queue((item, next) => {
             if (batchState.stopped) {
+                item.queued = null;
                 next();
                 return;
             }
@@ -1823,6 +1829,7 @@
                         logDOM(`${padLeft} - ${itemName} 未能打开。`);
 
                         $(`#${item.appid}_${item.contextid}_${itemId}`).css('background', COLOR_ERROR);
+                        item.queued = null;
                         recordBatchResult('failed');
                         return callback(false);
                     }
@@ -2054,6 +2061,121 @@
             });
         }
 
+        // 自定义价格批量出售重复物品（同类物品保留 1 件）。
+        function openCustomDuplicateSellDialog() {
+            if (isBatchBusy()) {
+                return;
+            }
+
+            renderSpinner('正在加载库存物品');
+
+            loadAllInventories().then(() => {
+                removeSpinner();
+
+                const items = getInventoryItems();
+                const groupsByKey = new Map();
+
+                items.forEach((item) => {
+                    if (!item.marketable || item.queued != null) {
+                        return;
+                    }
+
+                    const key = item.classid != null
+                        ? `class_${item.classid}`
+                        : `name_${item.market_hash_name || item.name || item.id}`;
+                    if (!groupsByKey.has(key)) {
+                        groupsByKey.set(key, []);
+                    }
+                    groupsByKey.get(key).push(item);
+                });
+
+                const duplicateGroups = [];
+                groupsByKey.forEach((entries, key) => {
+                    if (entries.length < 2) {
+                        return;
+                    }
+
+                    duplicateGroups.push({
+                        key,
+                        name: entries[0].name || entries[0].description.name,
+                        count: entries.length - 1,
+                        items: entries.slice(1),
+                        getPriceError: (cents) => {
+                            const sampleItem = entries[1];
+                            const sellPrice = market.getPriceBeforeFees(cents, sampleItem);
+                            if (!(sellPrice > 0)) {
+                                return '该价格无法计算卖家到手金额，请调整价格。';
+                            }
+                            const actualBuyerCents = market.getPriceIncludingFees(sellPrice, sampleItem);
+                            if (actualBuyerCents !== cents) {
+                                return `所填价格受手续费取整影响，实际挂单价将变为 ${formatPrice(actualBuyerCents)}，请调整价格。`;
+                            }
+                            return null;
+                        }
+                    });
+                });
+
+                duplicateGroups.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'));
+
+                if (duplicateGroups.length == 0) {
+                    showSeeMessageDialog('没有重复物品', '当前库存中没有可出售的重复物品（同类物品至少需要 2 件）。');
+                    return;
+                }
+
+                showDuplicatePriceDialog(duplicateGroups).then((selections) => {
+                    if (selections == null || selections.length == 0) {
+                        return;
+                    }
+
+                    if (isBatchBusy()) {
+                        return;
+                    }
+
+                    const groupByKey = new Map(duplicateGroups.map((group) => [group.key, group]));
+                    const tasks = [];
+
+                    selections.forEach((selection) => {
+                        const group = groupByKey.get(selection.key);
+                        if (group == null) {
+                            return;
+                        }
+
+                        const sellPrice = market.getPriceBeforeFees(selection.priceBuyerCents, group.items[0]);
+                        if (!(sellPrice > 0)) {
+                            return;
+                        }
+
+                        group.items.forEach((item) => {
+                            if (item.queued != null) {
+                                return;
+                            }
+
+                            item.queued = true;
+                            item.countForBatch = true;
+                            tasks.push({ item, sellPrice });
+                        });
+                    });
+
+                    if (tasks.length == 0) {
+                        logDOM('没有可出售的重复物品。');
+                        return;
+                    }
+
+                    beginBatch('sell', '自定义价出售', tasks.length);
+                    totalNumberOfQueuedItems += tasks.length;
+                    tasks.forEach((task) => {
+                        sellQueue.push({
+                            item: task.item,
+                            sellPrice: task.sellPrice,
+                            countForBatch: true,
+                            customPrice: true
+                        });
+                    });
+                    renderSpinner(`正在处理 ${tasks.length} 件物品`);
+                });
+            });
+        }
+
         function sellItems(items) {
             if (items.length == 0) {
                 logDOM('这些物品无法上架到市场……');
@@ -2091,6 +2213,7 @@
         let itemFailedRequests = 0;
         const itemQueue = async.queue((item, next) => {
             if (batchState.stopped) {
+                item.queued = null;
                 next();
                 return;
             }
@@ -2117,6 +2240,7 @@
                     }
 
                     itemFailedRequests = 0;
+                    item.queued = null;
                     recordBatchResult('failed');
                     setTimeout(() => next(), cached ? 0 : getRandomInt(1000, 1500));
                 }
@@ -2162,6 +2286,7 @@
                             }
 
                             if (batchState.stopped) {
+                                item.queued = null;
                                 return callback(true, cachedHistory && cachedListings);
                             }
 
@@ -2554,6 +2679,7 @@
             let buttonsHtml = `
                 <a class="btn_green_white_innerfade btn_medium_wide sell_all"><span>出售全部物品</span></a>
                 <a class="btn_green_white_innerfade btn_medium_wide sell_all_duplicates"><span>出售全部重复物品</span></a>
+                <a class="btn_green_white_innerfade btn_medium_wide custom_sell_duplicates"><span>自定义价出售重复物品</span></a>
                 <a class="btn_green_white_innerfade btn_medium_wide sell_selected" style="display:none"><span>出售所选物品</span></a>
                 <a class="btn_green_white_innerfade btn_medium_wide sell_manual" style="display:none"><span>手动出售</span></a>
             `;
@@ -2609,6 +2735,7 @@
                 );
                 $('.sell_selected').on('click', '*', sellSelectedItems);
                 $('.sell_all_duplicates').on('click', '*', sellAllDuplicateItems);
+                $('.custom_sell_duplicates').on('click', '*', openCustomDuplicateSellDialog);
                 $('.gem_all_duplicates').on('click', '*', gemAllDuplicateItems);
                 $('.sell_manual').on('click', '*', sellSelectedItemsManually);
                 $('.sell_all_cards').on('click', '*', sellAllCards);
@@ -4628,6 +4755,30 @@
         .see_modal_button_secondary { background: #3d4450; }
         .see_modal_button_danger { background: #a94b42; }
         .see_modal_button:hover { filter: brightness(1.12); }
+        .see_modal_button_small { padding: 6px 10px; font-size: 12px; }
+
+        .see_modal_wide { max-width: 760px; max-height: calc(100vh - 32px); display: flex; flex-direction: column; }
+        .see_modal_wide .see_modal_message { flex: 0 0 auto; }
+        .see_dup_toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; flex: 0 0 auto; }
+        .see_dup_bulk_label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #c7d5e0; }
+        .see_dup_bulk_price, .see_dup_price { background: #0e1621; border: 1px solid #2a475e; border-radius: 2px; color: #ffffff; padding: 6px 8px; font-size: 13px; box-sizing: border-box; }
+        .see_dup_bulk_price { width: 120px; }
+        .see_dup_table { margin-top: 12px; border: 1px solid #2a475e; border-radius: 3px; overflow: hidden; display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; }
+        .see_dup_header, .see_dup_row { display: grid; grid-template-columns: 24px minmax(0, 1fr) 68px 150px; gap: 8px; align-items: center; padding: 8px 10px; }
+        .see_dup_header { background: #16202b; color: #8f98a0; font-size: 12px; flex: 0 0 auto; }
+        .see_dup_rows { overflow-y: auto; min-height: 0; flex: 1 1 auto; max-height: min(42vh, 340px); }
+        .see_dup_row { border-top: 1px solid #223447; font-size: 13px; color: #c7d5e0; }
+        .see_dup_row:hover { background: rgba(255, 255, 255, 0.04); }
+        .see_dup_check { width: 15px; height: 15px; accent-color: #3571a5; cursor: pointer; }
+        .see_dup_name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .see_dup_count { color: #8f98a0; font-size: 12px; white-space: nowrap; }
+        .see_dup_price { width: 100%; }
+        .see_dup_price_invalid { border-color: #c94c43 !important; box-shadow: 0 0 0 1px rgba(201, 76, 67, 0.4); }
+        .see_dup_hint { font-size: 12px; color: #d6a84b; min-height: 16px; margin-top: 6px; }
+        .see_dup_hint:empty { display: none; }
+        .see_dup_footer { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; flex: 0 0 auto; }
+        .see_dup_summary { font-size: 12px; color: #c7d5e0; }
+        .see_dup_actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; flex: 0 0 auto; }
 
         .see_batch_bar { position: fixed; right: 16px; bottom: 16px; z-index: 99999; max-width: min(520px, calc(100vw - 32px)); display: flex; align-items: center; gap: 10px; padding: 10px 12px; background: rgba(23, 35, 48, 0.96); border: 1px solid #2a475e; border-radius: 4px; color: #c7d5e0; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45); font-family: "Motiva Sans", Arial, sans-serif; }
         .see_batch_bar[hidden] { display: none; }
@@ -4783,6 +4934,303 @@
             message,
             cancelText: null,
             confirmText: '知道了'
+        });
+    }
+
+    // 重复物品自定义价格批量出售弹窗。
+    // groups: [{ key, name, count }]；返回选中的 [{ key, priceBuyerCents }] 或 null（取消）。
+    function showDuplicatePriceDialog(groups) {
+        return new Promise((resolve) => {
+            const overlay = document.createElement('div');
+            overlay.className = 'see_modal_overlay';
+
+            const dialog = document.createElement('div');
+            dialog.className = 'see_modal see_modal_wide';
+            dialog.setAttribute('role', 'dialog');
+            dialog.setAttribute('aria-modal', 'true');
+
+            const title = document.createElement('div');
+            title.className = 'see_modal_title';
+            title.textContent = '自定义价出售重复物品';
+
+            const description = document.createElement('div');
+            description.className = 'see_modal_message';
+            description.textContent = '勾选要出售的重复物品并填写自定义挂单价格（买家支付）。同类物品保留 1 件，其余作为重复项出售；自定义价格不套用自动定价与最低/最高价格设置。';
+
+            const toolbar = document.createElement('div');
+            toolbar.className = 'see_dup_toolbar';
+
+            const selectAllButton = document.createElement('button');
+            selectAllButton.type = 'button';
+            selectAllButton.className = 'see_modal_button see_modal_button_secondary see_modal_button_small';
+            selectAllButton.textContent = '全选';
+
+            const bulkLabel = document.createElement('label');
+            bulkLabel.className = 'see_dup_bulk_label';
+            bulkLabel.textContent = '统一价格（买家支付）：';
+
+            const bulkInput = document.createElement('input');
+            bulkInput.type = 'number';
+            bulkInput.min = '0';
+            bulkInput.step = '0.01';
+            bulkInput.placeholder = '例如 1.50';
+            bulkInput.className = 'see_dup_bulk_price';
+            bulkLabel.appendChild(bulkInput);
+
+            const applyBulkButton = document.createElement('button');
+            applyBulkButton.type = 'button';
+            applyBulkButton.className = 'see_modal_button see_modal_button_secondary see_modal_button_small';
+            applyBulkButton.textContent = '填入所选行';
+            applyBulkButton.title = '把统一价格填入所有已勾选的物品';
+
+            toolbar.appendChild(selectAllButton);
+            toolbar.appendChild(bulkLabel);
+            toolbar.appendChild(applyBulkButton);
+
+            const table = document.createElement('div');
+            table.className = 'see_dup_table';
+
+            const header = document.createElement('div');
+            header.className = 'see_dup_header';
+            ['', '物品', '可售数量', '自定义挂单价格（买家支付）'].forEach((text) => {
+                const cell = document.createElement('div');
+                cell.textContent = text;
+                header.appendChild(cell);
+            });
+
+            const rowsContainer = document.createElement('div');
+            rowsContainer.className = 'see_dup_rows';
+
+            const hint = document.createElement('div');
+            hint.className = 'see_dup_hint';
+            hint.setAttribute('aria-live', 'polite');
+
+            const summary = document.createElement('div');
+            summary.className = 'see_dup_summary';
+            summary.setAttribute('aria-live', 'polite');
+
+            const actions = document.createElement('div');
+            actions.className = 'see_dup_actions';
+
+            const cancelButton = document.createElement('button');
+            cancelButton.type = 'button';
+            cancelButton.className = 'see_modal_button see_modal_button_secondary';
+            cancelButton.textContent = '取消';
+
+            const confirmButton = document.createElement('button');
+            confirmButton.type = 'button';
+            confirmButton.className = 'see_modal_button see_modal_button_danger';
+            confirmButton.textContent = '开始出售所选';
+
+            actions.appendChild(cancelButton);
+            actions.appendChild(confirmButton);
+
+            const parsePriceCents = (input) => {
+                const value = parseFloat(input.value);
+                if (!Number.isFinite(value) || value <= 0) {
+                    return null;
+                }
+                const cents = Math.round(value * 100);
+                return cents > 0 ? cents : null;
+            };
+
+            const rows = groups.map((group) => {
+                const row = document.createElement('div');
+                row.className = 'see_dup_row';
+
+                const checkbox = document.createElement('input');
+                checkbox.type = 'checkbox';
+                checkbox.className = 'see_dup_check';
+                checkbox.setAttribute('aria-label', `选择 ${group.name}`);
+
+                const name = document.createElement('div');
+                name.className = 'see_dup_name';
+                name.textContent = group.name;
+                name.title = group.name;
+
+                const count = document.createElement('div');
+                count.className = 'see_dup_count';
+                count.textContent = `${group.count} 件`;
+
+                const priceInput = document.createElement('input');
+                priceInput.type = 'number';
+                priceInput.min = '0';
+                priceInput.step = '0.01';
+                priceInput.placeholder = '买家支付价';
+                priceInput.className = 'see_dup_price';
+                priceInput.setAttribute('aria-label', `${group.name} 的自定义价格`);
+
+                row.appendChild(checkbox);
+                row.appendChild(name);
+                row.appendChild(count);
+                row.appendChild(priceInput);
+                rowsContainer.appendChild(row);
+
+                return { group, checkbox, priceInput };
+            });
+
+            table.appendChild(header);
+            table.appendChild(rowsContainer);
+
+            const footer = document.createElement('div');
+            footer.className = 'see_dup_footer';
+            footer.appendChild(summary);
+
+            dialog.appendChild(title);
+            dialog.appendChild(description);
+            dialog.appendChild(toolbar);
+            dialog.appendChild(table);
+            dialog.appendChild(footer);
+            dialog.appendChild(hint);
+            dialog.appendChild(actions);
+            overlay.appendChild(dialog);
+
+            const getCheckedRows = () => rows.filter((row) => row.checkbox.checked);
+
+            const updateSelectAllLabel = () => {
+                const allChecked = rows.length > 0 && rows.every((row) => row.checkbox.checked);
+                selectAllButton.textContent = allChecked ? '取消全选' : '全选';
+            };
+
+            const updateSummary = () => {
+                const checkedRows = getCheckedRows();
+                let totalCount = 0;
+                let totalBuyerCents = 0;
+                let missingPriceCount = 0;
+
+                checkedRows.forEach((row) => {
+                    totalCount += row.group.count;
+                    const cents = parsePriceCents(row.priceInput);
+                    if (cents == null) {
+                        missingPriceCount++;
+                    } else {
+                        totalBuyerCents += cents * row.group.count;
+                    }
+                });
+
+                let summaryText = `已选 ${checkedRows.length} 类，共 ${totalCount} 件，买家支付合计约 ${formatPrice(totalBuyerCents)}`;
+                if (missingPriceCount > 0) {
+                    summaryText += `（${missingPriceCount} 类待填写价格）`;
+                }
+                summary.textContent = summaryText;
+                updateSelectAllLabel();
+            };
+
+            selectAllButton.addEventListener('click', () => {
+                const allChecked = rows.length > 0 && rows.every((row) => row.checkbox.checked);
+                rows.forEach((row) => {
+                    row.checkbox.checked = !allChecked;
+                });
+                hint.textContent = '';
+                updateSummary();
+            });
+
+            applyBulkButton.addEventListener('click', () => {
+                const checkedRows = getCheckedRows();
+                if (checkedRows.length == 0) {
+                    hint.textContent = '请先勾选需要应用统一价格的物品。';
+                    return;
+                }
+
+                const bulkCents = parsePriceCents(bulkInput);
+                if (bulkCents == null) {
+                    hint.textContent = '请输入大于 0 的统一价格（买家支付）。';
+                    return;
+                }
+
+                const bulkValue = (bulkCents / 100).toFixed(2);
+                checkedRows.forEach((row) => {
+                    row.priceInput.value = bulkValue;
+                    row.priceInput.classList.remove('see_dup_price_invalid');
+                    row.priceInput.removeAttribute('title');
+                });
+                hint.textContent = `已将 ${bulkValue} 应用到已勾选的 ${checkedRows.length} 类物品。`;
+                updateSummary();
+            });
+
+            rows.forEach((row) => {
+                row.checkbox.addEventListener('change', () => {
+                    hint.textContent = '';
+                    updateSummary();
+                });
+                row.priceInput.addEventListener('input', () => {
+                    row.priceInput.classList.remove('see_dup_price_invalid');
+                    row.priceInput.removeAttribute('title');
+                    updateSummary();
+                });
+            });
+
+            const close = (result) => {
+                document.removeEventListener('keydown', onKeyDown, true);
+                overlay.remove();
+                resolve(result);
+            };
+
+            const onKeyDown = (event) => {
+                if (event.key === 'Escape') {
+                    event.preventDefault();
+                    close(null);
+                }
+            };
+
+            overlay.addEventListener('mousedown', (event) => {
+                if (event.target === overlay) {
+                    close(null);
+                }
+            });
+            cancelButton.addEventListener('click', () => close(null));
+            confirmButton.addEventListener('click', () => {
+                const checkedRows = getCheckedRows();
+                if (checkedRows.length == 0) {
+                    hint.textContent = '请先勾选至少一类重复物品。';
+                    return;
+                }
+
+                const invalidRows = [];
+                const selections = [];
+                let firstErrorMessage = '';
+                checkedRows.forEach((row) => {
+                    const cents = parsePriceCents(row.priceInput);
+                    if (cents == null) {
+                        row.priceInput.classList.add('see_dup_price_invalid');
+                        invalidRows.push(row);
+                        if (!firstErrorMessage) {
+                            firstErrorMessage = '请为所有已勾选物品填写大于 0 的自定义价格（买家支付）。';
+                        }
+                        return;
+                    }
+
+                    const priceError = typeof row.group.getPriceError === 'function'
+                        ? row.group.getPriceError(cents)
+                        : null;
+                    if (priceError) {
+                        row.priceInput.classList.add('see_dup_price_invalid');
+                        row.priceInput.title = priceError;
+                        invalidRows.push(row);
+                        if (!firstErrorMessage) {
+                            firstErrorMessage = priceError;
+                        }
+                        return;
+                    }
+
+                    selections.push({ key: row.group.key, priceBuyerCents: cents });
+                });
+
+                if (invalidRows.length > 0) {
+                    hint.textContent = firstErrorMessage;
+                    invalidRows[0].priceInput.focus();
+                    return;
+                }
+
+                close(selections);
+            });
+
+            document.addEventListener('keydown', onKeyDown, true);
+            document.body.appendChild(overlay);
+            updateSummary();
+            if (rows.length > 0) {
+                rows[0].checkbox.focus();
+            }
         });
     }
 
