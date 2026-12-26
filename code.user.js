@@ -4,7 +4,7 @@
 // @namespace    https://github.com/Nuklon
 // @author       Nuklon, ncbsz (中文版维护)
 // @license      MIT
-// @version      7.3.2.3
+// @version      7.3.2.4
 // @description  增强 Steam 库存、市场和交易报价页面（简体中文汉化版）。
 // @match        https://steamcommunity.com/id/*/inventory*
 // @match        https://steamcommunity.com/profiles/*/inventory*
@@ -179,6 +179,12 @@
             data: options.data,
 
             dataType: options.responseType,
+
+            headers: options.headers,
+
+            contentType: options.contentType,
+
+            processData: options.processData,
 
             /**
              *
@@ -5267,92 +5273,140 @@
         });
     }
 
+    function getSteamGameName(appid) {
+        const knownGames = {
+            730: 'Counter-Strike 2',
+            753: 'Steam 社区物品',
+            570: 'Dota 2',
+            440: 'Team Fortress 2',
+            620: 'Portal 2',
+            4000: 'Garry\'s Mod',
+            578080: 'PUBG: BATTLEGROUNDS',
+            252490: 'Rust',
+            304930: 'Unturned'
+        };
+        const id = Number(appid);
+        if (knownGames[id]) {
+            return knownGames[id];
+        }
+        if (appid != null && appid !== '') {
+            return `AppID ${appid}`;
+        }
+        return 'Steam 市场';
+    }
+
+    // 读取新版市场（2026-11 改版后）的当前有效出售挂单。
+    // GET /market/actions?q=QueryMyListings&qp=[start,50,{category:'active',bGetAllData:true}]
+    // 请求头 x-valve-request-type: queryAction；返回 { data: { eResult, cTotal, rgItems } }。
     function fetchAllMarketListingsForCancel() {
         return new Promise((resolve, reject) => {
             const allListings = [];
             const seenIds = new Set();
-            const maxPages = 20;
+            const pageSize = 50;
+            const maxPages = 40; // 最多读取 2000 条挂单，防止异常分页导致无限请求
             let start = 0;
             let pageCount = 0;
+            let total = null;
             let truncated = false;
+            let incomplete = false;
 
             const fetchPage = () => {
+                const qp = JSON.stringify([start, pageSize, { category: 'active', bGetAllData: true }]);
+                const url = `${window.location.origin}/market/actions?q=QueryMyListings&qp=${encodeURIComponent(qp)}`;
+
                 request(
-                    `${window.location.origin}/market/mylistings`,
+                    url,
                     {
                         method: 'GET',
-                        data: {
-                            count: 100,
-                            start
+                        headers: {
+                            'x-valve-request-type': 'queryAction'
                         },
                         responseType: 'json'
                     },
-                    (error, data) => {
-                        if (error || !data?.success) {
-                            reject(error || new Error('接口未返回成功状态'));
+                    (error, response) => {
+                        if (error) {
+                            if (pageCount > 0 && allListings.length > 0) {
+                                incomplete = true;
+                                resolve({ listings: allListings, truncated, incomplete });
+                            } else {
+                                reject(error);
+                            }
                             return;
                         }
 
-                        const parsedNodes = $.parseHTML(data.results_html || '') || [];
-                        const $parsedNodes = $(parsedNodes);
-                        const rows = $parsedNodes.filter('.market_listing_row').add($parsedNodes.find('.market_listing_row'));
-                        const rawCount = rows.length;
+                        const payload = response && typeof response === 'object' && response.data != null
+                            ? response.data
+                            : response;
+                        const resultCode = payload ? Number(payload.eResult) : NaN;
+                        const rgItems = payload && Array.isArray(payload.rgItems)
+                            ? payload.rgItems
+                            : (payload && Array.isArray(payload.rgListings) ? payload.rgListings : null);
 
-                        rows.each(function () {
-                            const $row = $(this);
-                            const rowId = $row.attr('id') || '';
-                            const nameEl = $row.find('.market_listing_item_name').first();
-                            const nameId = nameEl.attr('id') || '';
-                            const actionHref = ($row.find('.item_market_action_button').attr('href') || '').toLowerCase();
-                            const combinedId = `${rowId} ${nameId}`;
+                        if (resultCode === 8 && pageCount > 0 && allListings.length > 0) {
+                            // 翻页到达末尾（eResult=8）：保留已读取的挂单并标记不完整。
+                            incomplete = true;
+                            resolve({ listings: allListings, truncated, incomplete });
+                            return;
+                        }
+                        if (!payload || resultCode !== 1 || rgItems == null) {
+                            const codeText = payload && payload.eResult != null ? `（eResult=${payload.eResult}）` : '';
+                            reject(new Error(`挂单接口返回异常${codeText}`));
+                            return;
+                        }
 
-                            // 仅处理可立即撤销的出售挂单；待确认挂单与求购单跳过。
-                            if (/buyorder/i.test(combinedId) || actionHref.includes('cancelbuyorder') || actionHref.includes('cancelmarketbuyorder')) {
-                                return;
-                            }
-                            if (actionHref.includes('cancelmarketlistingconfirmation')) {
-                                return;
-                            }
-                            if ($row.find('.market_listing_buyorder_qty').length > 0) {
-                                return;
-                            }
+                        const rawTotal = payload.cTotal != null ? payload.cTotal : payload.cTotalListings;
+                        total = Number(rawTotal);
+                        if (!Number.isFinite(total) || total < 0) {
+                            total = 0;
+                        }
 
-                            const idMatch = combinedId.match(/(?:mylisting_|mybuyorder_|mbuyorder_)(\d+)/) || combinedId.match(/\b(\d+)\b/);
-                            if (!idMatch) {
-                                return;
-                            }
-
-                            const listingid = idMatch[1];
-                            if (seenIds.has(listingid)) {
+                        rgItems.forEach((entry) => {
+                            if (entry == null) {
                                 return;
                             }
 
-                            const nameLink = $row.find('.market_listing_item_name_link').first();
-                            const itemName = (nameLink.text() || nameEl.text() || '').trim();
-                            if (!itemName) {
+                            const listing = entry.listing || {};
+                            const listingid = listing.listingid;
+                            if (listingid == null || seenIds.has(String(listingid))) {
                                 return;
                             }
 
-                            const gameName = ($row.find('.market_listing_game_name').first().text() || '').trim();
-                            const listingHref = nameLink.attr('href') || '';
-                            const key = listingHref || `${gameName}|${itemName}`;
+                            const description = entry.description || listing.description || (entry.asset && entry.asset.description) || {};
+                            const itemName = String(
+                                description.market_name ||
+                                description.name ||
+                                description.market_hash_name ||
+                                listing.market_name ||
+                                '未知物品'
+                            ).trim() || '未知物品';
+                            const appid = description.appid != null
+                                ? description.appid
+                                : (listing.asset && listing.asset.appid);
+                            const gameName = description.game_name || description.gameName || description.app_name || description.appName || getSteamGameName(appid);
+                            const key = description.market_hash_name
+                                ? `${appid != null ? appid : ''}|${description.market_hash_name}`
+                                : `${appid != null ? appid : ''}|${itemName}`;
 
-                            seenIds.add(listingid);
-                            allListings.push({ listingid, name: itemName, gameName, key });
+                            seenIds.add(String(listingid));
+                            allListings.push({ listingid: String(listingid), name: itemName, gameName, key });
                         });
 
                         pageCount++;
-                        if (rawCount < 100) {
-                            resolve({ listings: allListings, truncated });
+                        const pageRows = rgItems.length;
+                        if (allListings.length >= total || pageRows < pageSize) {
+                            if (allListings.length < total) {
+                                incomplete = true;
+                            }
+                            resolve({ listings: allListings, truncated, incomplete });
                             return;
                         }
                         if (pageCount >= maxPages) {
                             truncated = true;
-                            resolve({ listings: allListings, truncated });
+                            resolve({ listings: allListings, truncated, incomplete });
                             return;
                         }
 
-                        start += 100;
+                        start += pageSize;
                         fetchPage();
                     }
                 );
@@ -5383,7 +5437,7 @@
 
             const description = document.createElement('div');
             description.className = 'see_modal_message';
-            description.textContent = '选择要撤销的出售挂单范围：可只处理单件商品，也可同时选择多种商品。撤销后挂单会立即下架、物品退回库存，操作不可撤销；待确认挂单与求购单不在列表中。';
+            description.textContent = '选择要撤销的出售挂单范围：可只处理单件商品，也可同时选择多种商品。撤销后挂单会立即下架、物品退回库存，操作不可撤销；仅处理出售挂单，不包含求购单。';
 
             const loading = document.createElement('div');
             loading.className = 'see_cancel_loading';
@@ -5620,7 +5674,7 @@
                 if (!result.listings.length) {
                     const empty = document.createElement('div');
                     empty.className = 'see_cancel_loading';
-                    empty.textContent = '当前没有可撤销的出售挂单（待确认挂单与求购单不在列表中）。';
+                    empty.textContent = '当前没有可撤销的出售挂单（仅查询出售挂单，不包含求购单）。';
                     dialog.insertBefore(empty, footer);
                     cancelButton.textContent = '关闭';
                     confirmButton.disabled = true;
@@ -5629,6 +5683,8 @@
 
                 if (result.truncated) {
                     description.textContent += '（挂单数量较多，仅读取了前 2000 个）';
+                } else if (result.incomplete) {
+                    description.textContent += '（读取中途未完整结束，仅显示已读取的挂单）';
                 }
 
                 const groupMap = new Map();
@@ -5718,6 +5774,41 @@
         });
     }
 
+    // 撤销单条挂单：优先使用新版 CancelSellListing 接口，仅在接口路径不存在（404/405）时回退旧接口。
+    function cancelSingleMarketListing(listingid, callback) {
+        request(
+            `${window.location.origin}/market/actions`,
+            {
+                method: 'POST',
+                headers: {
+                    'x-valve-request-type': 'mutationAction'
+                },
+                contentType: 'application/json; charset=utf-8',
+                processData: false,
+                data: JSON.stringify({
+                    m: 'CancelSellListing',
+                    mp: [String(listingid)]
+                }),
+                responseType: 'json'
+            },
+            (error, response) => {
+                if (error) {
+                    if (error.statusCode === 404 || error.statusCode === 405) {
+                        market.removeListing(listingid, false, legacyError => callback(!legacyError));
+                        return;
+                    }
+                    callback(false);
+                    return;
+                }
+
+                const result = response != null && typeof response === 'object' && 'data' in response
+                    ? response.data
+                    : response;
+                callback(Number(result) === 1);
+            }
+        );
+    }
+
     function cancelMarketListings(listingIds) {
         if (!listingIds || listingIds.length === 0 || isBatchBusy()) {
             return;
@@ -5738,8 +5829,8 @@
             }
 
             const listingid = listingIds[index++];
-            market.removeListing(listingid, false, (errorRemove) => {
-                if (!errorRemove) {
+            cancelSingleMarketListing(listingid, (success) => {
+                if (success) {
                     recordBatchResult('success');
                     marketListingRemovedCallbacks.forEach((callback) => {
                         try {
