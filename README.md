@@ -1,66 +1,142 @@
-# <img src="assets/icon.svg" width="32" align="center"> Steam Economy Enhancer
+# <img src="assets/icon.svg" width="32" align="center"> Steam Economy Enhancer 中文版（稳健增强）
 
-A free userscript to enhance your Steam Inventory, Steam Market and Steam Tradeoffers.
+一个面向 Steam 库存、Steam 市场和交易报价页面的免费用户脚本（Userscript）。本仓库是上游项目的简体中文汉化分支，并在此基础上合入了稳定性修复与一批适度增强功能。
 
-It adds the following features to the Steam Market:
+- **上游项目**：[Nuklon/Steam-Economy-Enhancer](https://github.com/Nuklon/Steam-Economy-Enhancer)
+- **基于版本**：v7.3.2（上游提交 `d873ca32`，2026-08-17）
+- **本仓库版本**：`7.3.2.1`
+- **来源说明**：本仓库为上游项目的公开 fork，保留上游提交历史与 GitHub「forked from」来源标识；原作者为 **Nuklon**，简体中文汉化与增强由 **ncbsz** 维护。
+- **开源协议**：[MIT](LICENSE)（遵循原协议，保留原版权声明）
 
-*    Detect overpriced and underpriced items.
-*    Select 5/25/all (overpriced) items and remove them at once.
-*    (Automatically) relist overpriced items.
-*    Sort and search items by name, price or date.
-*    Total price for listings, as seller and buyer.
+> 本项目与 Valve / Steam 官方无关。使用自动化脚本操作 Steam 市场需自行评估账号与交易风险，建议先在低价值物品上验证。
 
-It adds the following features to the Steam Inventory:
+---
 
-*    Sell all (selected) items or trading cards automatically.
-*    Select multiple items simultaneously with *Shift* or *Ctrl*.
-*    Market sell and buy listings added to the item details.
-*    Quick sell buttons to sell an item without confirmations.
-*    Shows the lowest listed price for each item.
-*    Turn selected items into gems.
-*    Unpack selected booster packs.
+## 安装
 
-It adds the following features to the Steam Tradeoffers:
+1. 浏览器安装 [Violentmonkey](https://violentmonkey.github.io/)（上游同样支持 Tampermonkey，但本版主要针对 Violentmonkey 验证）。
+2. 点击安装脚本（任选其一）：
+   - **原始脚本地址**：`https://raw.githubusercontent.com/ncbsz/Steam-Economy-Enhancer/master/code.user.js`
+   - 或在 Violentmonkey 中新建脚本，将本仓库 `code.user.js` 全文粘贴保存。
+3. 打开并登录 `steamcommunity.com`，进入库存 / 市场 / 交易报价页面，页面右上角会出现「⬖ Steam 经济增强器」（设置入口）。市场与交易报价页面会按需显示任务栏与增强按钮。
 
-*    A summary of all items from both parties that includes total number of items, number of unique items and item count breakdown (how many of each item there are)
-*    Select all items of the current page.
-*    Shows the lowest listed price for each inventory item.
+脚本通过 `@downloadURL` / `@updateURL` 指向本仓库的 `master/code.user.js`，后续可直接通过用户脚本管理器更新本中文版，不会覆盖回英文原版。
 
-The pricing can be based on the lowest listed price, the price history and your own minimum and maximum prices.
-This can be defined in Steam Economy Enhancer's settings, which you can find at the top of the page near the *Install Steam* button.
+---
 
-> [!NOTE]  
-> It is free but there is **NO** support. If you want to add functionality, feel free to submit a PR.
+## 中文汉化说明
 
-### Download
+已汉化的内容：
 
-[Install Steam Economy Enhancer](https://raw.githubusercontent.com/Nuklon/Steam-Economy-Enhancer/master/code.user.js)
+- 脚本元数据（名称、描述）与顶部「⬖ Steam 经济增强器」入口；
+- 库存页全部操作按钮、动态选中按钮文案、加载/处理提示、进度日志与底部汇总；
+- 市场页全选/取消全选、选择 5/25 件、移除所选、重新上架、搜索框、历史记录跳页控件与提示文字；
+- 交易报价页的「全选本页物品」、交易物品汇总；
+- 设置弹窗的全部标签、选项、说明与新增按钮。
 
-*[Violentmonkey](https://violentmonkey.github.io/) is required to install.*
+术语采用 Steam 常见中文表达：`Gems` → **宝珠**，`Foil card` → **闪亮卡牌（Foil）**，`Buy order` → **求购**，`listing` → **挂单**，`Booster pack` → **补充包**。
 
-### Screenshots
+**有意保留英文/原文的部分**：
 
+- Steam 接口字段、标签 `internal_name`（如 `Supply Crate`、`item_class_2`、`cardborder_1`）与 `owner_actions` 链接关键字（如 `GetGooValue`、`OpenBooster`、`gamecards`），翻译会破坏功能；
+- Steam 服务端返回的动态错误 `message`（日志中会作为「原因」原样显示，仍为英文）；
+- 游戏与物品自身的名称、类型（由 Steam 按页面语言返回）。
 
-*Market*
+---
 
-![Market](assets/market.png)
+## 功能列表
 
+### 原版功能（保持）
 
-*Inventory*
+**Steam 市场**
 
-![Inventory](assets/inventory.png)
+- 检测定价过高与定价过低的挂单；
+- 勾选 5 / 25 / 全部（或选择定价过高项）并批量移除；
+- （自动）重新上架定价过高的挂单；
+- 按名称、价格或日期排序，按名称搜索；
+- 出售与购买挂单总额统计。
 
+**Steam 库存**
 
-*Options*
+- 全部 / 所选物品自动出售，全部卡牌出售，TF2 箱子出售；
+- Shift / Ctrl 多选；
+- 物品详情内显示买卖盘（各前 10 档）与快速出售按钮；
+- 显示每个物品的最低挂单价格标签；
+- 所选物品分解为宝珠、重复物品分解为宝珠；
+- 全部 / 所选补充包拆开。
 
-![Options](assets/settings.png)
+**交易报价**
 
+- 双方交易物品汇总：不同物品种类数、总价值、逐项数量与物品总数；
+- 一键全选当前页可交易物品；
+- 显示双方库存物品的参考价格标签。
 
-*Trade offers*
+**设置**：最低/最高价格区间（普通卡、闪卡、其他物品）、价格算法（历史均价 / 最低挂单 / 求购价 / 纯历史）、历史统计时长、价格偏移、最低检查价、最低上架价、忽略低价低量挂单、各类显示开关、自动重新上架开关等。
 
-![Tradeoffers](assets/tradeoffer.png)
+### 本中文版新增与增强
 
+#### 1. 批量操作安全与可控
 
-### License
+- **操作前二次确认**：库存批量出售 / 分解 / 开包，以及市场批量移除挂单 / 重新上架前，会弹出中文确认框，显示将处理的件数与风险提示（含「操作不可撤销」「可能产生 Steam 市场手续费」说明）。
+- **实时任务栏**：批量任务进行中，右下角显示进度（已处理 / 总数、成功、失败、跳过），并提供「停止当前任务」按钮；停止后未处理的物品计入「跳过」，正在处理的请求完成后即停。
+- **结果汇总**：任务结束后任务栏保留最终汇总（成功 / 失败 / 跳过 / 总数 / 用时），库存页同时写入日志，可手动关闭。
+- **防并发误触**：已有批量任务时再次点击批量按钮会提示先等待或停止，避免多个任务串台计数。
 
-[MIT](LICENSE)
+#### 2. 设置弹窗增强
+
+- 新增「填入推荐价格区间（当前钱包币种）」按钮：按钱包币种（USD / EUR / GBP / CNY / HKD / TWD / JPY / KRW，其余币种回退 USD 档位）填入普通卡、闪卡、其他物品的参考最低/最高价，仍可手动修改；
+- 新增「恢复默认设置」按钮：一键把表单字段恢复为脚本默认值；
+- 以上两个按钮仅修改表单，仍需点击弹窗确认后才会保存生效。
+
+> 参考区间仅是经验值，请结合所在区服、物品类型与当前市场行情调整；尤其人民币 / 港币钱包用户首次使用建议先点击「填入推荐价格区间」，避免沿用原版按美元量级设定的 0.05–2.50 导致价格被错误夹取。
+
+#### 3. 本地化兼容与稳定性修复
+
+- **修复订单簿为 `null` 时抛异常导致队列永久卡住**：`calculateBuyOrderPriceBeforeFees` 原先只判断 `undefined` 未判断 `null`，请求失败进入重试后会抛出 `TypeError`，使价格检查 / 上架 / 重上架队列停滞；
+- **修复挂单元素空引用**：`getListingFromLists(...).elm` 在列表变化时可能不存在，现已统一判空并安全跳过或计为失败；
+- **修复价格算法 3（最高求购价或最低挂单）无求购单时的异常低价**：现在会回退到最低出售挂单 / 历史均价，而不是 1 分钱；
+- **修复失败退避计数**：各队列（出售、分解宝珠、开包、库存标价、市场检查）改用独立失败计数，不再共用变量导致长期 30–45 秒卡顿或退避不生效；
+- **请求熔断可见提示**：连续 5 次 HTTP 错误停止请求后，页面顶部显示「自动操作已暂停」提示与「刷新页面」按钮，不再静默失败；
+- **性能优化**：重复物品筛选由 O(n²) 改为 Set 判定；勾选物品时的三类按钮统计由 3 次库存全量加载合并为 1 次遍历；日志改为 DOM 节点追加并限制保留最近 1000 行；
+- **安全加固**：日志与交易报价汇总中的物品名称等改为文本节点 / HTML 转义，避免物品名中的特殊字符被当作 HTML 注入；
+- **中文界面日期排序**：新增对 `12月26日` / `2025年12月26日` / `2025-12-26` / 英文 `26 Dec` / `Dec 26, 2025` 等格式的解析，修复中文 Steam 页面按日期排序失效；
+- **更稳健的识别**：补充包与可分解物品统一通过 `owner_actions` 中的 `OpenBooster` / `GetGooValue` 判断，兼容中文物品名；重试消息改为关键字匹配，降低 Steam 调整英文措辞后漏重试的风险；
+- **批量模式失败不自动重试**：手动批量移除 / 重新上架某项失败时计入失败并继续下一项，避免单个失败让整个批次额外等待 30–45 秒；自动重新上架模式仍保留一次延迟重试。
+
+更完整的缺陷分析与实施记录见 [优化评估报告.md](优化评估报告.md)。
+
+---
+
+## 使用注意与已知限制
+
+- **不可逆操作**：上架、下架、分解宝珠、打开补充包均可能不可撤销；本版只增加确认与停止能力，请自行核对数量与价格。
+- **停止的边界**：已发出的网络请求无法撤回；点击「停止当前任务」后，当前正在处理的物品仍可能完成，已移除但尚未重新上架的挂单会停留在已下架状态，需要你重新上架。
+- **等待时长**：Steam 市场接口有频率限制，脚本保留原有节流（市场请求默认 1 秒间隔、错误后等待 5 秒），大批量操作耗时较长属正常现象。
+- **价格设置单位**：价格区间与偏移量按「钱包主币种」填写；若界面语言切换或钱包币种变化，请重新检查设置。
+- **未做真实账号端到端测试**：本版通过了 `node --check` 语法检查、ESLint 检查、纯函数单测（价格计算、重复判断、日期解析）与 jsdom 界面冒烟测试（确认弹窗、任务栏、停止与提示），**尚未在真实 Steam 页面与真实账号上执行**；请在低价值物品上自行验证。
+- **上游未覆盖的遗留项**：依赖外部 CDN 的 `@require` 未做本地化/SRI 校验；localforage 会话缓存暂无 TTL；市场页面部分 DOM 选择器仍依赖 Steam 现有结构，若 Steam 改版可能需要适配。
+
+---
+
+## 目录结构
+
+| 路径 | 说明 |
+| --- | --- |
+| `code.user.js` | 用户脚本主文件（汉化 + 稳健增强，版本 7.3.2.1） |
+| `优化评估报告.md` | 针对上游 7.3.2 代码的缺陷评估、优化建议与实施状态 |
+| `assets/` | 上游原有截图与图标 |
+| `eslint.config.mjs` / `package.json` | ESLint 代码风格配置（`npm test` 即 `eslint`） |
+| `LICENSE` | MIT 协议原文 |
+
+## 开发与检查
+
+```bash
+npm install
+npm test          # ESLint 检查 code.user.js
+node --check code.user.js
+```
+
+## 协议与致谢
+
+- 原项目：**Steam Economy Enhancer**，作者 [Nuklon](https://github.com/Nuklon)，协议 [MIT](LICENSE)。
+- 感谢上游长期维护以及社区反馈；本仓库的改动均在 [优化评估报告.md](优化评估报告.md) 中记录，欢迎在 Issues 中反馈中文版问题。

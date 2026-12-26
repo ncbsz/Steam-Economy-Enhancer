@@ -1,11 +1,11 @@
 // ==UserScript==
-// @name         Steam Economy Enhancer
+// @name         Steam Economy Enhancer 中文版（稳健增强）
 // @icon         data:image/svg+xml,%0A%3Csvg xmlns="http://www.w3.org/2000/svg" xml:space="preserve" fill-rule="evenodd" stroke-linejoin="round" stroke-miterlimit="2" clip-rule="evenodd" viewBox="0 0 267 267"%3E%3Ccircle cx="133.3" cy="133.3" r="133.3" fill="%2326566c"/%3E%3Cpath fill="%23ebebeb" fill-rule="nonzero" d="m50 133 83-83 84 83-84 84-83-84Zm83 62 62-61-62-62v123Z"/%3E%3C/svg%3E
 // @namespace    https://github.com/Nuklon
-// @author       Nuklon
+// @author       Nuklon, ncbsz (中文版维护)
 // @license      MIT
-// @version      7.3.2
-// @description  Enhances the Steam Inventory and Steam Market.
+// @version      7.3.2.1
+// @description  增强 Steam 库存、市场和交易报价页面（简体中文汉化版）。
 // @match        https://steamcommunity.com/id/*/inventory*
 // @match        https://steamcommunity.com/profiles/*/inventory*
 // @match        https://steamcommunity.com/market*
@@ -19,11 +19,11 @@
 // @require      https://raw.githubusercontent.com/kapetan/jquery-observe/ca67b735bb3ae8d678d1843384ebbe7c02466c61/jquery-observe.js
 // @require      https://raw.githubusercontent.com/rmariuzzo/checkboxes.js/91bec667e9172ceb063df1ecb7505e8ed0bae9ba/src/jquery.checkboxes.js
 // @grant        unsafeWindow
-// @homepageURL  https://github.com/Nuklon/Steam-Economy-Enhancer
-// @homepage     https://github.com/Nuklon/Steam-Economy-Enhancer
-// @supportURL   https://github.com/Nuklon/Steam-Economy-Enhancer/issues
-// @downloadURL  https://raw.githubusercontent.com/Nuklon/Steam-Economy-Enhancer/master/code.user.js
-// @updateURL    https://raw.githubusercontent.com/Nuklon/Steam-Economy-Enhancer/master/code.user.js
+// @homepageURL  https://github.com/ncbsz/Steam-Economy-Enhancer
+// @homepage     https://github.com/ncbsz/Steam-Economy-Enhancer
+// @supportURL   https://github.com/ncbsz/Steam-Economy-Enhancer/issues
+// @downloadURL  https://raw.githubusercontent.com/ncbsz/Steam-Economy-Enhancer/master/code.user.js
+// @updateURL    https://raw.githubusercontent.com/ncbsz/Steam-Economy-Enhancer/master/code.user.js
 // ==/UserScript==
 
 /* disable some eslint rules until the code is cleaned up */
@@ -58,7 +58,20 @@
     let totalPriceWithoutFeesOnMarket = 0;
     let totalScrap = 0;
 
-    let numberOfFailedRequests = 0;
+    // 批量任务状态：统一驱动右下角任务栏、停止按钮与结果汇总。
+    const batchState = {
+        active: false,
+        stopped: false,
+        kind: '',
+        label: '',
+        total: 0,
+        succeeded: 0,
+        failed: 0,
+        skipped: 0,
+        startedAt: 0
+    };
+    const batchStopHandlers = [];
+    const batchRetryTimers = new Set();
 
     const enableConsoleLog = false;
 
@@ -220,6 +233,7 @@
                     if (request.errors >= 5) {
                         request.stopped = true;
                         request.errors = 0;
+                        showRequestStoppedNotice();
                     }
                 }
 
@@ -483,7 +497,7 @@
     }
 
     function calculateBuyOrderPriceBeforeFees(orderbook) {
-        if (typeof orderbook === 'undefined') {
+        if (orderbook == null || orderbook.highest_buy_order == null || orderbook.highest_buy_order <= 0) {
             return 0;
         }
 
@@ -504,8 +518,11 @@
         // If the highest average price is lower than the first listing, return the offset + that listing.
         // Otherwise, use the highest average price instead.
         let calculatedPrice = 0;
-        if (shouldUseBuyOrder && buyPrice !== -2) {
+        if (shouldUseBuyOrder && buyPrice > 0) {
             calculatedPrice = buyPrice;
+        } else if (shouldUseBuyOrder) {
+            // 没有求购单时退回最低出售挂单/历史均价，避免用 1 分钱兜底导致异常低价。
+            calculatedPrice = listingPrice > 0 ? listingPrice : historyPrice;
         } else if ((historyPrice < listingPrice || !shouldUseAverage) && !shouldUseHistory) {
             calculatedPrice = listingPrice;
         } else {
@@ -542,6 +559,23 @@
     //#endregion
 
     //#region Integer helpers
+    function escapeHtml(value) {
+        return String(value == null ? '' : value).replace(/[&<>"']/g, (char) => {
+            switch (char) {
+                case '&':
+                    return '&amp;';
+                case '<':
+                    return '&lt;';
+                case '>':
+                    return '&gt;';
+                case '"':
+                    return '&quot;';
+                default:
+                    return '&#39;';
+            }
+        });
+    }
+
     function getRandomInt(min, max) {
         return Math.floor(Math.random() * (max - min + 1)) + min;
     }
@@ -1098,6 +1132,49 @@
         return false;
     }
 
+    function canGrindIntoGems(item) {
+        if (item == null || item.owner_actions == null) {
+            return false;
+        }
+
+        for (const key in item.owner_actions) {
+            const action = item.owner_actions[key];
+            if (action != null && action.link != null && String(action.link).includes('GetGooValue')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    function canOpenBooster(item) {
+        if (item == null || item.owner_actions == null) {
+            return false;
+        }
+
+        for (const key in item.owner_actions) {
+            const action = item.owner_actions[key];
+            if (action != null && action.link != null && String(action.link).includes('OpenBooster')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // 返回重复条目：同一 classid 只保留第一次出现，其余视为重复（保持旧版筛选语义）。
+    function getDuplicateItemEntries(items) {
+        const seen = new Set();
+        return items.filter((item) => {
+            const key = item.classid;
+            if (seen.has(key)) {
+                return true;
+            }
+            seen.add(key);
+            return false;
+        });
+    }
+
     function getIsFoilTradingCard(item) {
         if (!getIsTradingCard(item)) {
             return false;
@@ -1272,13 +1349,20 @@
     }
 
     function isRetryMessage(message) {
-        const messageList = [
-            'You cannot sell any items until your previous action completes.',
-            'There was a problem listing your item. Refresh the page and try again.',
-            'We were unable to contact the game\'s item server. The game\'s item server may be down or Steam may be experiencing temporary connectivity issues. Your listing has not been created. Refresh the page and try again.'
+        if (!message) {
+            return false;
+        }
+
+        const lowerMessage = message.toLowerCase();
+        const retryKeywords = [
+            'previous action completes',
+            'problem listing your item',
+            'unable to contact the game\'s item server',
+            'item server may be down',
+            'temporary connectivity issues'
         ];
 
-        return messageList.indexOf(message) !== -1;
+        return retryKeywords.some(keyword => lowerMessage.includes(keyword));
     }
     //#endregion
 
@@ -1295,7 +1379,13 @@
     }
 
     function logDOM(text) {
-        logger.innerHTML += `${text}<br/>`;
+        logger.appendChild(document.createTextNode(String(text)));
+        logger.appendChild(document.createElement('br'));
+
+        // 仅保留最近 1000 行，避免批量操作时 DOM 无限增长。
+        while (logger.childNodes.length > 2000) {
+            logger.removeChild(logger.firstChild);
+        }
 
         updateScroll();
     }
@@ -1311,9 +1401,18 @@
     if (currentPage == PAGE_INVENTORY) {
 
         function onQueueDrain() {
-            if (itemQueue.length() == 0 && sellQueue.length() == 0 && scrapQueue.length() == 0 && boosterQueue.length() == 0) {
+            if (isQueueIdle(itemQueue) && isQueueIdle(sellQueue) && isQueueIdle(scrapQueue) && isQueueIdle(boosterQueue)) {
                 removeSpinner();
+                finishBatchIfActive();
             }
+        }
+
+        function confirmInventoryBatch(confirmOptions, action) {
+            showSeeConfirmDialog(confirmOptions).then((confirmed) => {
+                if (confirmed && !batchState.active) {
+                    action();
+                }
+            });
         }
 
         function updateTotals() {
@@ -1325,15 +1424,20 @@
             totals.innerHTML = '';
 
             if (totalPriceWithFeesOnMarket > 0) {
-                totals.innerHTML += `<div><strong>Total listed for ${formatPrice(totalPriceWithFeesOnMarket)}, you will receive ${formatPrice(totalPriceWithoutFeesOnMarket)}.</strong></div>`;
+                totals.innerHTML += `<div><strong>已上架总额 ${formatPrice(totalPriceWithFeesOnMarket)}，你将收到 ${formatPrice(totalPriceWithoutFeesOnMarket)}。</strong></div>`;
             }
             if (totalScrap > 0) {
-                totals.innerHTML += `<div><strong>Total scrap ${totalScrap}.</strong></div>`;
+                totals.innerHTML += `<div><strong>宝珠总数 ${totalScrap}。</strong></div>`;
             }
         }
 
         const sellQueue = async.queue(
             (task, next) => {
+                if (batchState.stopped) {
+                    next();
+                    return;
+                }
+
                 totalNumberOfProcessedQueueItems++;
 
                 const digits = getNumberOfDigits(totalNumberOfQueuedItems);
@@ -1343,8 +1447,11 @@
                 const padLeft = `${padLeftZero(`${totalNumberOfProcessedQueueItems}`, digits)} / ${totalNumberOfQueuedItems}`;
 
                 if (getSettingWithDefault(SETTING_PRICE_MIN_LIST_PRICE) * 100 >= market.getPriceIncludingFees(task.sellPrice)) {
-                    logDOM(`${padLeft} - ${itemNameWithAmount} is not listed due to ignoring price settings.`);
+                    logDOM(`${padLeft} - ${itemNameWithAmount} 因价格低于“最低上架价”设置而未上架。`);
                     $(`#${task.item.appid}_${task.item.contextid}_${itemId}`).css('background', COLOR_PRICE_NOT_CHECKED);
+                    if (task.countForBatch) {
+                        recordBatchResult('skipped');
+                    }
                     next();
                     return;
                 }
@@ -1359,12 +1466,15 @@
                         const callback = () => setTimeout(() => next(), getRandomInt(1000, 1500));
 
                         if (success) {
-                            logDOM(`${padLeft} - ${itemNameWithAmount} listed for ${formatPrice(market.getPriceIncludingFees(task.sellPrice) * task.item.amount)}, you will receive ${formatPrice(task.sellPrice * task.item.amount)}.`);
+                            logDOM(`${padLeft} - ${itemNameWithAmount} 已上架，标价 ${formatPrice(market.getPriceIncludingFees(task.sellPrice) * task.item.amount)}，你将收到 ${formatPrice(task.sellPrice * task.item.amount)}。`);
                             $(`#${task.item.appid}_${task.item.contextid}_${itemId}`).css('background', COLOR_SUCCESS);
 
                             totalPriceWithoutFeesOnMarket += task.sellPrice * task.item.amount;
                             totalPriceWithFeesOnMarket += market.getPriceIncludingFees(task.sellPrice) * task.item.amount;
 
+                            if (task.countForBatch) {
+                                recordBatchResult('success');
+                            }
                             updateTotals();
                             callback()
 
@@ -1372,7 +1482,7 @@
                         }
 
                         if (message && isRetryMessage(message)) {
-                            logDOM(`${padLeft} - ${itemNameWithAmount} retrying listing because: ${message.charAt(0).toLowerCase()}${message.slice(1)}`);
+                            logDOM(`${padLeft} - ${itemNameWithAmount} 上架失败，正在重试，原因：${message.charAt(0).toLowerCase()}${message.slice(1)}`);
 
                             totalNumberOfProcessedQueueItems--;
                             sellQueue.unshift(task);
@@ -1384,8 +1494,11 @@
                             return;
                         }
 
-                        logDOM(`${padLeft} - ${itemNameWithAmount} not added to market${message ? ` because:  ${message.charAt(0).toLowerCase()}${message.slice(1)}` : '.'}`);
+                        logDOM(`${padLeft} - ${itemNameWithAmount} 未能上架到市场${message ? `，原因：${message.charAt(0).toLowerCase()}${message.slice(1)}` : '。'}`);
                         $(`#${task.item.appid}_${task.item.contextid}_${itemId}`).css('background', COLOR_ERROR);
+                        if (task.countForBatch) {
+                            recordBatchResult('failed');
+                        }
 
                         callback();
                     }
@@ -1399,7 +1512,11 @@
         });
 
         function sellAllItems() {
-            renderSpinner('Loading inventory items');
+            if (isBatchBusy()) {
+                return;
+            }
+
+            renderSpinner('正在加载库存物品');
 
             loadAllInventories().then(() => {
                 removeSpinner();
@@ -1415,19 +1532,32 @@
                     filteredItems.push(item);
                 });
 
-                sellItems(filteredItems);
+                if (filteredItems.length == 0) {
+                    logDOM('库存中没有可出售的物品。');
+                    return;
+                }
+
+                confirmInventoryBatch({
+                    title: '确认出售全部物品',
+                    message: `即将把 ${filteredItems.length} 件可出售物品上架到 Steam 市场。`,
+                    note: '将按当前价格设置自动计算价格并上架，可能产生 Steam 市场手续费；操作不可撤销。',
+                    confirmText: '开始出售'
+                }, () => sellItems(filteredItems));
             });
         }
 
         function sellAllDuplicateItems() {
-            renderSpinner('Loading inventory items');
+            if (isBatchBusy()) {
+                return;
+            }
+
+            renderSpinner('正在加载库存物品');
 
             loadAllInventories().then(() => {
                 removeSpinner();
 
                 const items = getInventoryItems();
                 const marketableItems = [];
-                let filteredItems = [];
 
                 items.forEach((item) => {
                     if (!item.marketable) {
@@ -1437,59 +1567,69 @@
                     marketableItems.push(item);
                 });
 
-                filteredItems = marketableItems.filter((e, i) => marketableItems.map((m) => m.classid).indexOf(e.classid) !== i);
+                const filteredItems = getDuplicateItemEntries(marketableItems);
 
-                sellItems(filteredItems);
+                if (filteredItems.length == 0) {
+                    logDOM('库存中没有可出售的重复物品。');
+                    return;
+                }
+
+                confirmInventoryBatch({
+                    title: '确认出售重复物品',
+                    message: `即将出售 ${filteredItems.length} 件重复物品（同类物品仅保留 1 件）。`,
+                    note: '将按当前价格设置自动计算价格并上架，可能产生 Steam 市场手续费；操作不可撤销。',
+                    confirmText: '开始出售'
+                }, () => sellItems(filteredItems));
             });
         }
 
         function gemAllDuplicateItems() {
-            renderSpinner('Loading inventory items');
+            if (isBatchBusy()) {
+                return;
+            }
+
+            renderSpinner('正在加载库存物品');
 
             loadAllInventories().then(() => {
                 removeSpinner();
 
                 const items = getInventoryItems();
-                let filteredItems = [];
-                let numberOfQueuedItems = 0;
+                const filteredItems = getDuplicateItemEntries(items).
+                    filter((item) => item.queued == null && canGrindIntoGems(item));
 
-                filteredItems = items.filter((e, i) => items.map((m) => m.classid).indexOf(e.classid) !== i);
-
-                filteredItems.forEach((item) => {
-                    if (item.queued != null) {
-                        return;
-                    }
-
-                    if (item.owner_actions == null) {
-                        return;
-                    }
-
-                    let canTurnIntoGems = false;
-                    for (const owner_action in item.owner_actions) {
-                        if (item.owner_actions[owner_action].link != null && item.owner_actions[owner_action].link.includes('GetGooValue')) {
-                            canTurnIntoGems = true;
-                        }
-                    }
-
-                    if (!canTurnIntoGems) {
-                        return;
-                    }
-
-                    item.queued = true;
-                    scrapQueue.push(item);
-                    numberOfQueuedItems++;
-                });
-
-                if (numberOfQueuedItems > 0) {
-                    totalNumberOfQueuedItems += numberOfQueuedItems;
-
-                    renderSpinner(`Processing ${numberOfQueuedItems} items`);
+                if (filteredItems.length == 0) {
+                    logDOM('库存中没有可分解的重复物品。');
+                    return;
                 }
+
+                confirmInventoryBatch({
+                    title: '确认分解重复物品',
+                    message: `即将把 ${filteredItems.length} 件重复物品分解为宝珠。`,
+                    note: '分解后物品将永久消失并转化为宝珠，操作不可撤销。',
+                    confirmText: '开始分解'
+                }, () => {
+                    let numberOfQueuedItems = 0;
+                    filteredItems.forEach((item) => {
+                        item.queued = true;
+                        scrapQueue.push(item);
+                        numberOfQueuedItems++;
+                    });
+
+                    if (numberOfQueuedItems > 0) {
+                        beginBatch('gem', '分解宝珠', numberOfQueuedItems);
+                        totalNumberOfQueuedItems += numberOfQueuedItems;
+                        renderSpinner(`正在处理 ${numberOfQueuedItems} 件物品`);
+                    }
+                });
             });
         }
 
         function sellAllCards() {
-            renderSpinner('Loading inventory items');
+            if (isBatchBusy()) {
+                return;
+            }
+
+            renderSpinner('正在加载库存物品');
 
             loadAllInventories().then(() => {
                 removeSpinner();
@@ -1505,12 +1645,26 @@
                     filteredItems.push(item);
                 });
 
-                sellItems(filteredItems);
+                if (filteredItems.length == 0) {
+                    logDOM('库存中没有可出售的卡牌。');
+                    return;
+                }
+
+                confirmInventoryBatch({
+                    title: '确认出售全部卡牌',
+                    message: `即将把 ${filteredItems.length} 件可出售的卡牌上架到 Steam 市场。`,
+                    note: '将按当前价格设置自动计算价格并上架，可能产生 Steam 市场手续费；操作不可撤销。',
+                    confirmText: '开始出售'
+                }, () => sellItems(filteredItems));
             });
         }
 
         function sellAllCrates() {
-            renderSpinner('Loading inventory items');
+            if (isBatchBusy()) {
+                return;
+            }
+
+            renderSpinner('正在加载库存物品');
 
             loadAllInventories().then(() => {
                 removeSpinner();
@@ -1524,28 +1678,43 @@
                     filteredItems.push(item);
                 });
 
-                sellItems(filteredItems);
+                if (filteredItems.length == 0) {
+                    logDOM('库存中没有可出售的箱子。');
+                    return;
+                }
+
+                confirmInventoryBatch({
+                    title: '确认出售全部箱子',
+                    message: `即将把 ${filteredItems.length} 件可出售的箱子物品上架到 Steam 市场。`,
+                    note: '将按当前价格设置自动计算价格并上架，可能产生 Steam 市场手续费；操作不可撤销。',
+                    confirmText: '开始出售'
+                }, () => sellItems(filteredItems));
             });
         }
 
+        let scrapFailedRequests = 0;
         const scrapQueue = async.queue((item, next) => {
+            if (batchState.stopped) {
+                next();
+                return;
+            }
+
             scrapQueueWorker(item, (success) => {
                 if (success) {
+                    scrapFailedRequests = 0;
                     setTimeout(() => {
                         next();
                     }, 250);
                 } else {
-                    const delay = numberOfFailedRequests > 1
+                    scrapFailedRequests++;
+                    const delay = scrapFailedRequests > 1
                         ? getRandomInt(30000, 45000)
                         : getRandomInt(1000, 1500);
-
-                    if (numberOfFailedRequests > 3) {
-                        numberOfFailedRequests = 0;
+                    if (scrapFailedRequests >= 3) {
+                        scrapFailedRequests = 0;
                     }
 
-                    setTimeout(() => {
-                        next();
-                    }, delay);
+                    scheduleBatchTimeout(() => next(), delay);
                 }
             });
         }, 1);
@@ -1568,9 +1737,10 @@
 
                     if (err != ERROR_SUCCESS) {
                         logConsole(`Failed to get gems value for ${itemName}`);
-                        logDOM(`${padLeft} - ${itemName} not turned into gems due to missing gems value.`);
+                        logDOM(`${padLeft} - ${itemName} 未能分解为宝珠：缺少宝珠数量信息。`);
 
                         $(`#${item.appid}_${item.contextid}_${itemId}`).css('background', COLOR_ERROR);
+                        recordBatchResult('failed');
                         return callback(false);
                     }
 
@@ -1581,19 +1751,21 @@
                         (err) => {
                             if (err != ERROR_SUCCESS) {
                                 logConsole(`Failed to turn item into gems for ${itemName}`);
-                                logDOM(`${padLeft} - ${itemName} not turned into gems due to unknown error.`);
+                                logDOM(`${padLeft} - ${itemName} 未能分解为宝珠：未知错误。`);
 
                                 $(`#${item.appid}_${item.contextid}_${itemId}`).css('background', COLOR_ERROR);
+                                recordBatchResult('failed');
                                 return callback(false);
                             }
 
                             logConsole('============================');
                             logConsole(itemName);
                             logConsole(`Turned into ${goo.goo_value} gems`);
-                            logDOM(`${padLeft} - ${itemName} turned into ${item.goo_value_expected} gems.`);
+                            logDOM(`${padLeft} - ${itemName} 已分解为 ${item.goo_value_expected} 颗宝珠。`);
                             $(`#${item.appid}_${item.contextid}_${itemId}`).css('background', COLOR_SUCCESS);
 
                             totalScrap += item.goo_value_expected;
+                            recordBatchResult('success');
                             updateTotals();
 
                             callback(true);
@@ -1603,24 +1775,29 @@
             );
         }
 
+        let boosterFailedRequests = 0;
         const boosterQueue = async.queue((item, next) => {
+            if (batchState.stopped) {
+                next();
+                return;
+            }
+
             boosterQueueWorker(item, (success) => {
                 if (success) {
+                    boosterFailedRequests = 0;
                     setTimeout(() => {
                         next();
                     }, 250);
                 } else {
-                    const delay = numberOfFailedRequests > 1
+                    boosterFailedRequests++;
+                    const delay = boosterFailedRequests > 1
                         ? getRandomInt(30000, 45000)
                         : getRandomInt(1000, 1500);
-
-                    if (numberOfFailedRequests > 3) {
-                        numberOfFailedRequests = 0;
+                    if (boosterFailedRequests >= 3) {
+                        boosterFailedRequests = 0;
                     }
 
-                    setTimeout(() => {
-                        next();
-                    }, delay);
+                    scheduleBatchTimeout(() => next(), delay);
                 }
             });
         }, 1);
@@ -1643,14 +1820,16 @@
 
                     if (err != ERROR_SUCCESS) {
                         logConsole(`Failed to unpack booster pack ${itemName}`);
-                        logDOM(`${padLeft} - ${itemName} not unpacked.`);
+                        logDOM(`${padLeft} - ${itemName} 未能打开。`);
 
                         $(`#${item.appid}_${item.contextid}_${itemId}`).css('background', COLOR_ERROR);
+                        recordBatchResult('failed');
                         return callback(false);
                     }
 
-                    logDOM(`${padLeft} - ${itemName} unpacked.`);
+                    logDOM(`${padLeft} - ${itemName} 已打开。`);
                     $(`#${item.appid}_${item.contextid}_${itemId}`).css('background', COLOR_SUCCESS);
+                    recordBatchResult('success');
 
                     callback(true);
                 }
@@ -1660,146 +1839,171 @@
 
         // Turns the selected items into gems.
         function turnSelectedItemsIntoGems() {
+            if (isBatchBusy()) {
+                return;
+            }
+
             const ids = getSelectedItems();
 
-            renderSpinner('Loading inventory items');
+            renderSpinner('正在加载库存物品');
 
             loadAllInventories().then(() => {
                 removeSpinner();
 
                 const items = getInventoryItems();
-
-                let numberOfQueuedItems = 0;
+                const filteredItems = [];
                 items.forEach((item) => {
                     // Ignored queued items.
-                    if (item.queued != null) {
-                        return;
-                    }
-
-                    if (item.owner_actions == null) {
-                        return;
-                    }
-
-                    let canTurnIntoGems = false;
-                    for (const owner_action in item.owner_actions) {
-                        if (item.owner_actions[owner_action].link != null && item.owner_actions[owner_action].link.includes('GetGooValue')) {
-                            canTurnIntoGems = true;
-                        }
-                    }
-
-                    if (!canTurnIntoGems) {
+                    if (item.queued != null || !canGrindIntoGems(item)) {
                         return;
                     }
 
                     const itemId = item.assetid || item.id;
                     if (ids.indexOf(itemId) !== -1) {
-                        item.queued = true;
-                        scrapQueue.push(item);
-                        numberOfQueuedItems++;
+                        filteredItems.push(item);
                     }
                 });
 
-                if (numberOfQueuedItems > 0) {
-                    totalNumberOfQueuedItems += numberOfQueuedItems;
-
-                    renderSpinner(`Processing ${numberOfQueuedItems} items`);
+                if (filteredItems.length == 0) {
+                    logDOM('没有可分解为宝珠的所选物品。');
+                    return;
                 }
+
+                confirmInventoryBatch({
+                    title: '确认分解所选物品',
+                    message: `即将把所选的 ${filteredItems.length} 件物品分解为宝珠。`,
+                    note: '分解后物品将永久消失并转化为宝珠，操作不可撤销。',
+                    confirmText: '开始分解'
+                }, () => {
+                    let numberOfQueuedItems = 0;
+                    filteredItems.forEach((item) => {
+                        item.queued = true;
+                        scrapQueue.push(item);
+                        numberOfQueuedItems++;
+                    });
+
+                    if (numberOfQueuedItems > 0) {
+                        beginBatch('gem', '分解宝珠', numberOfQueuedItems);
+                        totalNumberOfQueuedItems += numberOfQueuedItems;
+                        renderSpinner(`正在处理 ${numberOfQueuedItems} 件物品`);
+                    }
+                });
             });
         }
 
         // Unpacks all booster packs.
         function unpackAllBoosterPacks() {
-            renderSpinner('Loading inventory items');
+            if (isBatchBusy()) {
+                return;
+            }
+
+            renderSpinner('正在加载库存物品');
 
             loadAllInventories().then(() => {
                 removeSpinner();
 
                 const items = getInventoryItems();
+                const filteredItems = items.filter((item) => item.queued == null && canOpenBooster(item));
 
-                let numberOfQueuedItems = 0;
-
-                items.forEach((item) => {
-                    if (item.queued != null || item.owner_actions == null) {
-                        return;
-                    }
-
-                    let canOpenBooster = false;
-
-                    for (const owner_action in item.owner_actions) {
-                        if (item.owner_actions[owner_action].link != null && item.owner_actions[owner_action].link.includes('OpenBooster')) {
-                            canOpenBooster = true;
-                        }
-                    }
-
-                    if (!canOpenBooster) {
-                        return;
-                    }
-
-                    item.queued = true;
-                    boosterQueue.push(item);
-                    numberOfQueuedItems++;
-                });
-
-                if (numberOfQueuedItems === 0) {
-                    logDOM('No booster packs found in the inventory to unpack.');
+                if (filteredItems.length === 0) {
+                    logDOM('库存中没有可打开的补充包。');
 
                     return;
                 }
 
-                totalNumberOfQueuedItems += numberOfQueuedItems;
+                confirmInventoryBatch({
+                    title: '确认打开全部补充包',
+                    message: `即将打开库存中的 ${filteredItems.length} 个补充包。`,
+                    note: '打开后将获得其中的物品，操作不可撤销。',
+                    confirmText: '开始打开'
+                }, () => {
+                    let numberOfQueuedItems = 0;
+                    filteredItems.forEach((item) => {
+                        item.queued = true;
+                        boosterQueue.push(item);
+                        numberOfQueuedItems++;
+                    });
 
-                renderSpinner(`Processing ${numberOfQueuedItems} items`);
+                    if (numberOfQueuedItems > 0) {
+                        beginBatch('unpack', '打开补充包', numberOfQueuedItems);
+                        totalNumberOfQueuedItems += numberOfQueuedItems;
+                        renderSpinner(`正在处理 ${numberOfQueuedItems} 件物品`);
+                    }
+                });
             });
         }
 
         // Unpacks the selected booster packs.
         function unpackSelectedBoosterPacks() {
+            if (isBatchBusy()) {
+                return;
+            }
+
             const ids = getSelectedItems();
 
-            renderSpinner('Loading inventory items');
+            renderSpinner('正在加载库存物品');
 
             loadAllInventories().then(() => {
                 removeSpinner();
 
                 const items = getInventoryItems();
-
-                let numberOfQueuedItems = 0;
+                const filteredItems = [];
                 items.forEach((item) => {
                     // Ignored queued items.
-                    if (item.queued != null || item.owner_actions == null) {
-                        return;
-                    }
-
-                    let canOpenBooster = false;
-                    for (const owner_action in item.owner_actions) {
-                        if (item.owner_actions[owner_action].link != null && item.owner_actions[owner_action].link.includes('OpenBooster')) {
-                            canOpenBooster = true;
-                        }
-                    }
-
-                    if (!canOpenBooster) {
+                    if (item.queued != null || !canOpenBooster(item)) {
                         return;
                     }
 
                     const itemId = item.assetid || item.id;
                     if (ids.indexOf(itemId) !== -1) {
-                        item.queued = true;
-                        boosterQueue.push(item);
-                        numberOfQueuedItems++;
+                        filteredItems.push(item);
                     }
                 });
 
-                if (numberOfQueuedItems > 0) {
-                    totalNumberOfQueuedItems += numberOfQueuedItems;
-
-                    renderSpinner(`Processing ${numberOfQueuedItems} items`);
+                if (filteredItems.length == 0) {
+                    logDOM('没有可打开的所选补充包。');
+                    return;
                 }
+
+                confirmInventoryBatch({
+                    title: '确认打开所选补充包',
+                    message: `即将打开所选的 ${filteredItems.length} 个补充包。`,
+                    note: '打开后将获得其中的物品，操作不可撤销。',
+                    confirmText: '开始打开'
+                }, () => {
+                    let numberOfQueuedItems = 0;
+                    filteredItems.forEach((item) => {
+                        item.queued = true;
+                        boosterQueue.push(item);
+                        numberOfQueuedItems++;
+                    });
+
+                    if (numberOfQueuedItems > 0) {
+                        beginBatch('unpack', '打开补充包', numberOfQueuedItems);
+                        totalNumberOfQueuedItems += numberOfQueuedItems;
+                        renderSpinner(`正在处理 ${numberOfQueuedItems} 件物品`);
+                    }
+                });
             });
         }
 
         function sellSelectedItems() {
+            if (isBatchBusy()) {
+                return;
+            }
+
             getInventorySelectedMarketableItems((items) => {
-                sellItems(items);
+                if (items.length == 0) {
+                    logDOM('没有可出售的所选物品。');
+                    return;
+                }
+
+                confirmInventoryBatch({
+                    title: '确认出售所选物品',
+                    message: `即将把所选的 ${items.length} 件物品上架到 Steam 市场。`,
+                    note: '将按当前价格设置自动计算价格并上架，可能产生 Steam 市场手续费；操作不可撤销。',
+                    confirmText: '开始出售'
+                }, () => sellItems(items));
             });
         }
 
@@ -1840,7 +2044,7 @@
                 const baseUrl = `${window.location.origin}/market/multisell`;
                 const redirectUrl = `${baseUrl}?appid=${appid}&contextid=${contextid}${itemsString}`;
 
-                const dialog = unsafeWindow.ShowDialog('Steam Economy Enhancer', `<iframe frameBorder="0" height="650" width="900" src="${redirectUrl}"></iframe>`);
+                const dialog = unsafeWindow.ShowDialog('Steam 经济增强器', `<iframe frameBorder="0" height="650" width="900" src="${redirectUrl}"></iframe>`);
                 dialog.OnDismiss(() => {
                     items.forEach((item) => {
                         const itemId = item.assetid || item.id;
@@ -1852,8 +2056,12 @@
 
         function sellItems(items) {
             if (items.length == 0) {
-                logDOM('These items cannot be added to the market...');
+                logDOM('这些物品无法上架到市场……');
 
+                return;
+            }
+
+            if (isBatchBusy()) {
                 return;
             }
 
@@ -1867,40 +2075,59 @@
 
                 item.queued = true;
                 item.ignoreErrors = false;
+                item.countForBatch = true;
                 itemQueue.push(item);
                 numberOfQueuedItems++;
             });
 
             if (numberOfQueuedItems > 0) {
+                beginBatch('sell', '出售物品', numberOfQueuedItems);
                 totalNumberOfQueuedItems += numberOfQueuedItems;
 
-                renderSpinner(`Processing ${numberOfQueuedItems} items`);
+                renderSpinner(`正在处理 ${numberOfQueuedItems} 件物品`);
             }
         }
 
+        let itemFailedRequests = 0;
         const itemQueue = async.queue((item, next) => {
+            if (batchState.stopped) {
+                next();
+                return;
+            }
+
             itemQueueWorker(
                 item,
-                item.ignoreErrors,
                 (success, cached) => {
                     if (success) {
+                        itemFailedRequests = 0;
                         setTimeout(() => next(), cached ? 0 : getRandomInt(1000, 1500));
-                    } else {
-                        if (!item.ignoreErrors) {
-                            item.ignoreErrors = true;
-                            itemQueue.push(item);
-                        }
-
-                        const delay = numberOfFailedRequests > 1 ? getRandomInt(30000, 45000) : getRandomInt(1000, 1500);
-                        numberOfFailedRequests = numberOfFailedRequests > 3 ? 0 : numberOfFailedRequests;
-
-                        setTimeout(() => next(), cached ? 0 : delay);
+                        return;
                     }
+
+                    if (!item.ignoreErrors) {
+                        item.ignoreErrors = true;
+                        itemQueue.push(item);
+                        itemFailedRequests++;
+                        const delay = itemFailedRequests > 1 ? getRandomInt(30000, 45000) : getRandomInt(1000, 1500);
+                        if (itemFailedRequests >= 3) {
+                            itemFailedRequests = 0;
+                        }
+                        scheduleBatchTimeout(() => next(), cached ? 0 : delay);
+                        return;
+                    }
+
+                    itemFailedRequests = 0;
+                    recordBatchResult('failed');
+                    setTimeout(() => next(), cached ? 0 : getRandomInt(1000, 1500));
                 }
             );
         }, 1);
 
-        function itemQueueWorker(item, ignoreErrors, callback) {
+        itemQueue.drain(() => {
+            onQueueDrain();
+        });
+
+        function itemQueueWorker(item, callback) {
             const priceInfo = getPriceInformationFromItem(item);
 
             let failed = 0;
@@ -1930,8 +2157,12 @@
                                 }
                             }
 
-                            if (failed > 0 && !ignoreErrors) {
+                            if (failed > 0) {
                                 return callback(false, cachedHistory && cachedListings);
+                            }
+
+                            if (batchState.stopped) {
+                                return callback(true, cachedHistory && cachedListings);
                             }
 
                             logConsole('============================');
@@ -1950,7 +2181,8 @@
 
                             sellQueue.push({
                                 item: item,
-                                sellPrice: sellPrice
+                                sellPrice: sellPrice,
+                                countForBatch: item.countForBatch === true
                             });
 
                             return callback(true, cachedHistory && cachedListings);
@@ -1959,6 +2191,13 @@
                 }
             );
         }
+
+        batchStopHandlers.push(() => {
+            itemQueue.resume();
+            sellQueue.resume();
+            scrapQueue.resume();
+            boosterQueue.resume();
+        });
 
         // Initialize the inventory UI.
         function initializeInventoryUI() {
@@ -2061,118 +2300,62 @@
             });
         }
 
-        // Gets the selected and gemmable items in the inventory.
-        function getInventorySelectedGemsItems(callback) {
-            const ids = getSelectedItems();
+        // 一次加载、一次遍历，同时更新出售/分解/打开补充包三类按钮文案。
+        function updateButtons() {
+            const selectedIds = new Set(getSelectedItems());
 
             loadAllInventories().then(() => {
                 const items = getInventoryItems();
-                const filteredItems = [];
+                const marketableItems = [];
+                let gemItems = 0;
+                let boosterPackItems = 0;
 
                 items.forEach((item) => {
-                    let canTurnIntoGems = false;
-                    for (const owner_action in item.owner_actions) {
-                        if (item.owner_actions[owner_action].link != null && item.owner_actions[owner_action].link.includes('GetGooValue')) {
-                            canTurnIntoGems = true;
-                        }
-                    }
-
-                    if (!canTurnIntoGems) {
+                    const itemId = item.assetid || item.id;
+                    if (!selectedIds.has(itemId)) {
                         return;
                     }
 
-                    const itemId = item.assetid || item.id;
-                    if (ids.indexOf(itemId) !== -1) {
-                        filteredItems.push(item);
+                    if (item.marketable) {
+                        marketableItems.push(item);
+                    }
+                    if (canGrindIntoGems(item)) {
+                        gemItems++;
+                    }
+                    if (canOpenBooster(item)) {
+                        boosterPackItems++;
                     }
                 });
 
-                callback(filteredItems);
-            });
-        }
-
-        // Gets the selected and booster pack items in the inventory.
-        function getInventorySelectedBoosterPackItems(callback) {
-            const ids = getSelectedItems();
-
-            loadAllInventories().then(() => {
-                const items = getInventoryItems();
-                const filteredItems = [];
-
-                items.forEach((item) => {
-                    let canOpenBooster = false;
-                    for (const owner_action in item.owner_actions) {
-                        if (item.owner_actions[owner_action].link != null && item.owner_actions[owner_action].link.includes('OpenBooster')) {
-                            canOpenBooster = true;
-                        }
-                    }
-
-                    if (!canOpenBooster) {
-                        return;
-                    }
-
-                    const itemId = item.assetid || item.id;
-                    if (ids.indexOf(itemId) !== -1) {
-                        filteredItems.push(item);
-                    }
-                });
-
-                callback(filteredItems);
-            });
-        }
-
-        // Updates the (selected) sell ... items button.
-        function updateSellSelectedButton() {
-            getInventorySelectedMarketableItems((items) => {
-                const selectedItems = items.length;
-                if (items.length == 0) {
+                const selectedItems = marketableItems.length;
+                if (selectedItems == 0) {
                     $('.sell_selected').hide();
                     $('.sell_manual').hide();
                 } else {
                     $('.sell_selected').show();
-                    if (canSellSelectedItemsManually(items)) {
+                    $('.sell_selected > span').text(`出售 ${selectedItems} 件物品`);
+                    if (canSellSelectedItemsManually(marketableItems)) {
                         $('.sell_manual').show();
-                        $('.sell_manual > span').text(`Sell ${selectedItems}${selectedItems == 1 ? ' Item Manual' : ' Items Manual'}`);
+                        $('.sell_manual > span').text(`手动出售 ${selectedItems} 件物品`);
                     } else {
                         $('.sell_manual').hide();
                     }
-                    $('.sell_selected > span').text(`Sell ${selectedItems}${selectedItems == 1 ? ' Item' : ' Items'}`);
                 }
-            });
-        }
 
-        // Updates the (selected) turn into ... gems button.
-        function updateTurnIntoGemsButton() {
-            getInventorySelectedGemsItems((items) => {
-                const selectedItems = items.length;
-                if (items.length == 0) {
+                if (gemItems == 0) {
                     $('.turn_into_gems').hide();
                 } else {
                     $('.turn_into_gems').show();
-                    $('.turn_into_gems > span').
-                        text(`Turn ${selectedItems}${selectedItems == 1 ? ' Item Into Gems' : ' Items Into Gems'}`);
+                    $('.turn_into_gems > span').text(`将 ${gemItems} 件物品分解为宝珠`);
                 }
-            });
-        }
 
-        // Updates the (selected) open ... booster packs button.
-        function updateOpenBoosterPacksButton() {
-            getInventorySelectedBoosterPackItems((items) => {
-                const selectedItems = items.length;
-                if (items.length == 0) {
+                if (boosterPackItems == 0) {
                     $('.unpack_selected_booster_packs').hide();
                 } else {
                     $('.unpack_selected_booster_packs').show();
-                    $('.unpack_selected_booster_packs > span').
-                        text(`Unpack ${selectedItems}${selectedItems == 1 ? ' Booster Pack' : ' Booster Packs'}`);
+                    $('.unpack_selected_booster_packs > span').text(`打开 ${boosterPackItems} 个补充包`);
                 }
             });
-        }
-
-        function updateButtons() {
-            updateSellSelectedButton();
-            updateTurnIntoGemsButton();
-            updateOpenBoosterPacksButton();
         }
 
         function delay(ms) {
@@ -2215,7 +2398,7 @@
                 }
             };
 
-            const isBoosterPack = selectedItem.name.toLowerCase().endsWith('booster pack');
+            const isBoosterPack = canOpenBooster(selectedItem) || (selectedItem.name || '').toLowerCase().endsWith('booster pack');
             if (isBoosterPack) {
                 const tradingCardsUrl = `/market/search?q=&category_753_Game%5B%5D=tag_app_${selectedItem.market_fee_app}&category_753_item_class%5B%5D=tag_item_class_2&appid=753`;
                 const communityHeader = $('h1', item_info).next().find('span').eq(0);
@@ -2260,12 +2443,12 @@
 
                     const groupMain = $(`<div id="listings_group">
                         <div>
-                            <div id="listings_sell">Sell</div>
-                            <table class="market_commodity_orders_table"><tr><th align="right">Price</th><th align="right">Quantity</th></tr>${sellRows}</table>
+                            <div id="listings_sell">出售</div>
+                            <table class="market_commodity_orders_table"><tr><th align="right">价格</th><th align="right">数量</th></tr>${sellRows}</table>
                         </div>
                         <div>
-                            <div id="listings_buy">Buy</div>
-                            <table class="market_commodity_orders_table"><tr><th align="right">Price</th><th align="right">Quantity</th></tr>${buyRows}</table>
+                            <div id="listings_buy">收购</div>
+                            <table class="market_commodity_orders_table"><tr><th align="right">价格</th><th align="right">数量</th></tr>${buyRows}</table>
                         </div>
                     </div>`);
 
@@ -2305,7 +2488,7 @@
                         <input id="quick_sell_input" style="background-color: black;color: white;border: transparent;max-width:65px;text-align:center;" type="number" value="${((orderbook.lowest_sell_order || 0) / 100).toFixed(2)}" step="0.01" />&nbsp;
                         <a class="item_market_action_button item_market_action_button_green quick_sell_custom">
                             <span class="item_market_action_button_edge item_market_action_button_left"></span>
-                            <span class="item_market_action_button_contents">➜ Sell</span>
+                            <span class="item_market_action_button_contents">➜ 出售</span>
                             <span class="item_market_action_button_edge item_market_action_button_right"></span>
                             <span class="item_market_action_button_preload"></span>
                         </a>
@@ -2314,6 +2497,10 @@
                     $('.quick_sell').on(
                         'click',
                         function () {
+                            if (isBatchBusy()) {
+                                return;
+                            }
+
                             let price = $(this).attr('id').replace('quick_sell', '');
                             price = market.getPriceBeforeFees(price);
 
@@ -2329,6 +2516,10 @@
                     $('.quick_sell_custom').on(
                         'click',
                         () => {
+                            if (isBatchBusy()) {
+                                return;
+                            }
+
                             let price = $('#quick_sell_input', ownerActions).val() * 100;
                             price = market.getPriceBeforeFees(price);
 
@@ -2353,7 +2544,7 @@
 
             $('#see_settings').remove();
             $('#global_action_menu').
-                prepend('<span id="see_settings"><a href="javascript:void(0)">⬖ Steam Economy Enhancer</a></span>');
+                prepend('<span id="see_settings"><a href="javascript:void(0)">⬖ Steam 经济增强器</a></span>');
             $('#see_settings').on('click', '*', () => openSettings());
 
             const appId = getActiveInventory().m_appid;
@@ -2361,30 +2552,30 @@
             const TF2 = appId == 440;
 
             let buttonsHtml = `
-                <a class="btn_green_white_innerfade btn_medium_wide sell_all"><span>Sell All Items</span></a>
-                <a class="btn_green_white_innerfade btn_medium_wide sell_all_duplicates"><span>Sell All Duplicate Items</span></a>
-                <a class="btn_green_white_innerfade btn_medium_wide sell_selected" style="display:none"><span>Sell Selected Items</span></a>
-                <a class="btn_green_white_innerfade btn_medium_wide sell_manual" style="display:none"><span>Sell Manually</span></a>
+                <a class="btn_green_white_innerfade btn_medium_wide sell_all"><span>出售全部物品</span></a>
+                <a class="btn_green_white_innerfade btn_medium_wide sell_all_duplicates"><span>出售全部重复物品</span></a>
+                <a class="btn_green_white_innerfade btn_medium_wide sell_selected" style="display:none"><span>出售所选物品</span></a>
+                <a class="btn_green_white_innerfade btn_medium_wide sell_manual" style="display:none"><span>手动出售</span></a>
             `;
 
             if (showMiscOptions) {
                 buttonsHtml += `
-                    <a class="btn_green_white_innerfade btn_medium_wide sell_all_cards"><span>Sell All Cards</span></a>
+                    <a class="btn_green_white_innerfade btn_medium_wide sell_all_cards"><span>出售全部卡牌</span></a>
                     <div class="see_inventory_buttons">
-                        <a class="btn_darkblue_white_innerfade btn_medium_wide turn_into_gems" style="display:none"><span>Turn Selected Items Into Gems</span></a>
-                        <a class="btn_darkblue_white_innerfade btn_medium_wide unpack_all_booster_packs"><span>Unpack All Booster Packs</span></a>
-                        <a class="btn_darkblue_white_innerfade btn_medium_wide unpack_selected_booster_packs" style="display:none"><span>Unpack Selected Booster Packs</span></a>
-                        <a class="btn_darkblue_white_innerfade btn_medium_wide gem_all_duplicates"><span>Turn All Duplicate Items Into Gems</span></a>
+                        <a class="btn_darkblue_white_innerfade btn_medium_wide turn_into_gems" style="display:none"><span>将所选物品分解为宝珠</span></a>
+                        <a class="btn_darkblue_white_innerfade btn_medium_wide unpack_all_booster_packs"><span>打开全部补充包</span></a>
+                        <a class="btn_darkblue_white_innerfade btn_medium_wide unpack_selected_booster_packs" style="display:none"><span>打开所选补充包</span></a>
+                        <a class="btn_darkblue_white_innerfade btn_medium_wide gem_all_duplicates"><span>将全部重复物品分解为宝珠</span></a>
                     </div>
                 `;
             } else if (TF2) {
-                buttonsHtml += '<a class="btn_green_white_innerfade btn_medium_wide sell_all_crates"><span>Sell All Crates</span></a>';
+                buttonsHtml += '<a class="btn_green_white_innerfade btn_medium_wide sell_all_crates"><span>出售全部箱子</span></a>';
             }
 
             const sellButtons = $(`<div id="inventory_sell_buttons" class="see_inventory_buttons">${buttonsHtml}</div>`);
 
             const reloadButton =
-                $('<a id="inventory_reload_button" class="btn_darkblue_white_innerfade btn_medium_wide reload_inventory" style="margin-right:12px"><span>Reload Inventory</span></a>');
+                $('<a id="inventory_reload_button" class="btn_darkblue_white_innerfade btn_medium_wide reload_inventory" style="margin-right:12px"><span>刷新库存</span></a>');
 
             const logo = $('#inventory_logos')[0];
             logo.style.height = 'auto';
@@ -2528,13 +2719,14 @@
             });
         }
 
+        let inventoryPriceFailedRequests = 0;
         const inventoryPriceQueue = async.queue(
             (item, next) => {
                 inventoryPriceQueueWorker(
                     item,
-                    false,
                     (success, cached) => {
                         if (success) {
+                            inventoryPriceFailedRequests = 0;
                             setTimeout(() => next(), cached ? 0 : getRandomInt(1000, 1500));
                         } else {
                             if (!item.ignoreErrors) {
@@ -2542,10 +2734,12 @@
                                 inventoryPriceQueue.push(item);
                             }
 
-                            numberOfFailedRequests++;
+                            inventoryPriceFailedRequests++;
 
-                            const delay = numberOfFailedRequests > 1 ? getRandomInt(30000, 45000) : getRandomInt(1000, 1500);
-                            numberOfFailedRequests = numberOfFailedRequests > 3 ? 0 : numberOfFailedRequests;
+                            const delay = inventoryPriceFailedRequests > 1 ? getRandomInt(30000, 45000) : getRandomInt(1000, 1500);
+                            if (inventoryPriceFailedRequests >= 3) {
+                                inventoryPriceFailedRequests = 0;
+                            }
 
                             setTimeout(() => next(), cached ? 0 : delay);
                         }
@@ -2555,7 +2749,7 @@
             1
         );
 
-        function inventoryPriceQueueWorker(item, ignoreErrors, callback) {
+        function inventoryPriceQueueWorker(item, callback) {
             let failed = 0;
             const itemName = item.name || item.description.name;
 
@@ -2572,7 +2766,7 @@
                         }
                     }
 
-                    if (failed > 0 && !ignoreErrors) {
+                    if (failed > 0) {
                         return callback(false, cachedListings);
                     }
 
@@ -2630,7 +2824,6 @@
         const marketListingsQueue = async.queue((listing, next) => {
             marketListingsQueueWorker(
                 listing,
-                false,
                 (success, cached) => {
                     const callback = () => {
                         increaseMarketProgress();
@@ -2639,15 +2832,17 @@
 
                     if (success) {
                         setTimeout(callback, cached ? 0 : getRandomInt(1000, 1500));
+                    } else if (request.stopped) {
+                        setTimeout(callback, 0);
                     } else {
-                        setTimeout(() => marketListingsQueueWorker(listing, true, callback), cached ? 0 : getRandomInt(30000, 45000));
+                        setTimeout(() => marketListingsQueueWorker(listing, callback), cached ? 0 : getRandomInt(30000, 45000));
                     }
                 }
             );
         }, 1);
 
 
-        function marketListingsQueueWorker(listing, ignoreErrors, callback) {
+        function marketListingsQueueWorker(listing, callback) {
             const asset = unsafeWindow.g_rgAssets[listing.appid][listing.contextid][listing.assetid];
 
             // An asset:
@@ -2709,7 +2904,7 @@
 
             if (price <= getSettingWithDefault(SETTING_PRICE_MIN_CHECK_PRICE) * 100 || listingUI.hasClass('removing')) {
                 $('.market_listing_my_price', listingUI).last().css('background', COLOR_PRICE_NOT_CHECKED);
-                $('.market_listing_my_price', listingUI).last().prop('title', 'The price is not checked.');
+                $('.market_listing_my_price', listingUI).last().prop('title', '未检查该价格。');
                 listingUI.addClass('not_checked');
 
                 return callback(true, true);
@@ -2749,7 +2944,7 @@
                                 }
                             }
 
-                            if (failed > 0 && !ignoreErrors) {
+                            if (failed > 0) {
                                 return callback(false, cachedHistory && cachedListings);
                             }
 
@@ -2761,7 +2956,7 @@
                             $(
                                 '.market_table_value > span:nth-child(1) > span:nth-child(1) > span:nth-child(1)',
                                 listingUI
-                            ).append(` ➤ <span title="This is likely the highest buy order price.">${highestBuyOrderPrice
+                            ).append(` ➤ <span title="这可能是最高求购价。">${highestBuyOrderPrice
                                 }</span>`);
 
                             logConsole('============================');
@@ -2796,7 +2991,7 @@
 
                             $('.market_listing_my_price', listingUI).last().prop(
                                 'title',
-                                `The best price is ${formatPrice(sellPriceWithoutOffsetWithFees)}.`
+                                `最佳价格为 ${formatPrice(sellPriceWithoutOffsetWithFees)}。`
                             );
 
                             if (sellPriceWithoutOffsetWithFees < price) {
@@ -2830,164 +3025,248 @@
 
         const marketOverpricedQueue = async.queue(
             (item, next) => {
-                marketOverpricedQueueWorker(
-                    item,
-                    false,
-                    (success) => {
-                        const callback = () => {
-                            increaseMarketProgress();
-                            next();
-                        };
+                if (batchState.stopped) {
+                    next();
+                    return;
+                }
 
-                        if (success) {
-                            setTimeout(callback, getRandomInt(1000, 1500));
-                        } else {
-                            setTimeout(() => marketOverpricedQueueWorker(item, true, callback), getRandomInt(30000, 45000));
+                const after = () => {
+                    increaseMarketProgress();
+                    next();
+                };
+
+                marketOverpricedQueueWorker(item, (result) => {
+                    if (item.tracked) {
+                        if (result === 'success') {
+                            recordBatchResult('success');
+                        } else if (result === 'failed') {
+                            recordBatchResult('failed');
+                        } else if (result === 'skipped') {
+                            recordBatchResult('skipped');
                         }
                     }
-                );
+
+                    if (result === 'success') {
+                        setTimeout(after, getRandomInt(1000, 1500));
+                        return;
+                    }
+
+                    if (result === 'failed' && !batchState.active && !request.stopped) {
+                        // 自动重新上架模式（非手动批量）保留一次延迟重试。
+                        setTimeout(() => {
+                            if (request.stopped) {
+                                after();
+                                return;
+                            }
+                            marketOverpricedQueueWorker(item, () => {
+                                setTimeout(after, 0);
+                            });
+                        }, getRandomInt(30000, 45000));
+                        return;
+                    }
+
+                    setTimeout(after, 0);
+                });
             },
             1
         );
 
-        function marketOverpricedQueueWorker(item, ignoreErrors, callback) {
-            let listingUI = getListingFromLists(item.listing)
-            if (listingUI == null) {
+        function marketOverpricedQueueWorker(item, callback) {
+            const listingElm = getListingElementFromId(item.listing);
+            if (listingElm == null) {
                 logConsole(`Listing ${item.listing} not found in the lists, skipping.`);
 
-                callback(true);
-
-                return;
+                return callback('skipped');
             }
-
-            listingUI = listingUI.elm;
 
             market.removeListing(
                 item.listing, false,
                 (errorRemove) => {
-                    if (!errorRemove) {
-                        $('.actual_content', listingUI).css('background', COLOR_PENDING);
-
-                        setTimeout(() => {
-                            const itemName = $('.market_listing_item_name_link', listingUI).first().attr('href');
-                            const marketHashNameIndex = itemName.lastIndexOf('/') + 1;
-                            const marketHashName = itemName.substring(marketHashNameIndex);
-                            const decodedMarketHashName = decodeURIComponent(itemName.substring(marketHashNameIndex));
-                            let newAssetId = -1;
-
-                            unsafeWindow.RequestFullInventory(`${market.inventoryUrl + item.appid}/${item.contextid}/`, {}, null, null, (transport) => {
-                                if (transport.responseJSON && transport.responseJSON.success) {
-                                    const inventory = transport.responseJSON.rgInventory;
-
-                                    for (const child in inventory) {
-                                        if (marketListingsRelistedAssets.indexOf(child) == -1 && inventory[child].appid == item.appid && (inventory[child].market_hash_name == decodedMarketHashName || inventory[child].market_hash_name == marketHashName)) {
-                                            newAssetId = child;
-                                            break;
-                                        }
-                                    }
-
-                                    if (newAssetId == -1) {
-                                        $('.actual_content', listingUI).css('background', COLOR_ERROR);
-                                        return callback(false);
-                                    }
-
-                                    item.assetid = newAssetId;
-                                    marketListingsRelistedAssets.push(newAssetId);
-
-                                    market.sellItem(
-                                        item,
-                                        item.sellPrice,
-                                        (errorSell) => {
-                                            if (!errorSell) {
-                                                $('.actual_content', listingUI).css('background', COLOR_SUCCESS);
-
-                                                setTimeout(() => {
-                                                    removeListingFromLists(item.listing);
-                                                }, 3000);
-
-                                                return callback(true);
-                                            } else {
-                                                $('.actual_content', listingUI).css('background', COLOR_ERROR);
-                                                return callback(false);
-                                            }
-                                        }
-                                    );
-
-                                } else {
-                                    $('.actual_content', listingUI).css('background', COLOR_ERROR);
-                                    return callback(false);
-                                }
-                            });
-                        }, getRandomInt(1500, 2500)); // Wait a little to make sure the item is returned to inventory.
-                    } else {
-                        $('.actual_content', listingUI).css('background', COLOR_ERROR);
-                        return callback(false);
+                    if (errorRemove) {
+                        $('.actual_content', listingElm).css('background', COLOR_ERROR);
+                        return callback('failed');
                     }
+
+                    $('.actual_content', listingElm).css('background', COLOR_PENDING);
+
+                    setTimeout(() => {
+                        if (batchState.stopped) {
+                            return callback('skipped');
+                        }
+
+                        const itemNameHref = $('.market_listing_item_name_link', listingElm).first().attr('href');
+                        if (itemNameHref == null) {
+                            $('.actual_content', listingElm).css('background', COLOR_ERROR);
+                            return callback('failed');
+                        }
+
+                        const marketHashNameIndex = itemNameHref.lastIndexOf('/') + 1;
+                        const marketHashName = itemNameHref.substring(marketHashNameIndex);
+                        const decodedMarketHashName = decodeURIComponent(itemNameHref.substring(marketHashNameIndex));
+                        let newAssetId = -1;
+
+                        unsafeWindow.RequestFullInventory(`${market.inventoryUrl + item.appid}/${item.contextid}/`, {}, null, null, (transport) => {
+                            if (!(transport.responseJSON && transport.responseJSON.success)) {
+                                $('.actual_content', listingElm).css('background', COLOR_ERROR);
+                                return callback('failed');
+                            }
+
+                            const inventory = transport.responseJSON.rgInventory;
+
+                            for (const child in inventory) {
+                                if (marketListingsRelistedAssets.indexOf(child) == -1 && inventory[child].appid == item.appid && (inventory[child].market_hash_name == decodedMarketHashName || inventory[child].market_hash_name == marketHashName)) {
+                                    newAssetId = child;
+                                    break;
+                                }
+                            }
+
+                            if (newAssetId == -1) {
+                                $('.actual_content', listingElm).css('background', COLOR_ERROR);
+                                return callback('failed');
+                            }
+
+                            if (batchState.stopped) {
+                                return callback('skipped');
+                            }
+
+                            item.assetid = newAssetId;
+                            marketListingsRelistedAssets.push(newAssetId);
+
+                            market.sellItem(
+                                item,
+                                item.sellPrice,
+                                (errorSell) => {
+                                    if (errorSell) {
+                                        $('.actual_content', listingElm).css('background', COLOR_ERROR);
+                                        return callback('failed');
+                                    }
+
+                                    $('.actual_content', listingElm).css('background', COLOR_SUCCESS);
+
+                                    setTimeout(() => {
+                                        removeListingFromLists(item.listing);
+                                    }, 3000);
+
+                                    return callback('success');
+                                }
+                            );
+                        });
+                    }, getRandomInt(1500, 2500)); // Wait a little to make sure the item is returned to inventory.
                 }
             );
         }
 
-        // Queue an overpriced item listing to be relisted.
-        function queueOverpricedItemListing(listingid) {
-            const assetInfo = getAssetInfoFromListingId(listingid);
-            const listingUI = $(getListingFromLists(listingid).elm);
-            let price = -1;
+        function getOverpricedListingTask(listingid) {
+            const listingElm = getListingElementFromId(listingid);
+            if (listingElm == null) {
+                return null;
+            }
 
-            const items = $(listingUI).attr('class').split(' ');
+            const assetInfo = getAssetInfoFromListingId(listingid);
+            if (assetInfo == null || assetInfo.appid === undefined) {
+                return null;
+            }
+
+            let price = -1;
+            const items = $(listingElm).attr('class').split(' ');
             for (const i in items) {
                 if (items[i].toString().includes('price_')) {
                     price = parseInt(items[i].toString().replace('price_', ''));
                 }
             }
 
-            if (price > 0) {
-                marketOverpricedQueue.push({
-                    listing: listingid,
-                    assetid: assetInfo.assetid,
-                    contextid: assetInfo.contextid,
-                    appid: assetInfo.appid,
-                    sellPrice: price
-                });
-                increaseMarketProgressMax();
+            if (price <= 0) {
+                return null;
             }
+
+            return {
+                listing: listingid,
+                assetid: assetInfo.assetid,
+                contextid: assetInfo.contextid,
+                appid: assetInfo.appid,
+                sellPrice: price
+            };
+        }
+
+        function enqueueOverpricedListing(task, tracked) {
+            task.tracked = Boolean(tracked);
+            marketOverpricedQueue.push(task);
+            increaseMarketProgressMax();
+        }
+
+        // Queue an overpriced item listing to be relisted.
+        function queueOverpricedItemListing(listingid) {
+            const task = getOverpricedListingTask(listingid);
+            if (task == null) {
+                return false;
+            }
+
+            enqueueOverpricedListing(task);
+            return true;
         }
 
         const marketRemoveQueue = async.queue(
             (listingid, next) => {
-                marketRemoveQueueWorker(
-                    listingid,
-                    false,
-                    (success) => {
-                        const callback = () => {
-                            increaseMarketProgress();
-                            next();
-                        };
+                if (batchState.stopped) {
+                    next();
+                    return;
+                }
 
-                        if (success) {
-                            setTimeout(callback, getRandomInt(50, 100));
-                        } else {
-                            setTimeout(() => marketRemoveQueueWorker(listingid, true, callback), getRandomInt(30000, 45000));
-                        }
+                const after = () => {
+                    increaseMarketProgress();
+                    next();
+                };
+
+                marketRemoveQueueWorker(listingid, (result) => {
+                    if (result === 'success') {
+                        recordBatchResult('success');
+                    } else if (result === 'failed') {
+                        recordBatchResult('failed');
+                    } else if (result === 'skipped') {
+                        recordBatchResult('skipped');
                     }
-                );
+
+                    if (result === 'failed' && !batchState.active && !request.stopped) {
+                        setTimeout(() => {
+                            if (request.stopped) {
+                                after();
+                                return;
+                            }
+                            marketRemoveQueueWorker(listingid, () => setTimeout(after, 0));
+                        }, getRandomInt(30000, 45000));
+                        return;
+                    }
+
+                    setTimeout(after, result === 'success' ? getRandomInt(50, 100) : 0);
+                });
             },
             1
         );
 
-        function marketRemoveQueueWorker(listingid, ignoreErrors, callback) {
-            const listingUI = getListingFromLists(listingid).elm;
-            const isBuyOrder = listingUI.id.startsWith('mybuyorder_');
+        function marketRemoveQueueWorker(listingid, callback) {
+            const listingElm = getListingElementFromId(listingid);
+            if (listingElm == null) {
+                logConsole(`Listing ${listingid} not found in the lists, skipping.`);
+                return callback('skipped');
+            }
+
+            const isBuyOrder = listingElm.id.startsWith('mybuyorder_');
 
             market.removeListing(
                 listingid, isBuyOrder,
                 (errorRemove) => {
-                    if (!errorRemove) {
-                        $('.actual_content', listingUI).css('background', COLOR_SUCCESS);
+                    if (errorRemove) {
+                        $('.actual_content', listingElm).css('background', COLOR_ERROR);
+                        return callback('failed');
+                    }
 
-                        setTimeout(
-                            () => {
-                                removeListingFromLists(listingid);
+                    $('.actual_content', listingElm).css('background', COLOR_SUCCESS);
 
+                    setTimeout(
+                        () => {
+                            removeListingFromLists(listingid);
+
+                            if (marketLists.length > 0) {
                                 const numberOfListings = marketLists[0].size;
                                 if (numberOfListings > 0) {
                                     $('#my_market_selllistings_number').text(numberOfListings.toString());
@@ -2995,19 +3274,34 @@
                                     // This seems identical to the number of sell listings.
                                     $('#my_market_activelistings_number').text(numberOfListings.toString());
                                 }
-                            },
-                            3000
-                        );
+                            }
+                        },
+                        3000
+                    );
 
-                        return callback(true);
-                    } else {
-                        $('.actual_content', listingUI).css('background', COLOR_ERROR);
-
-                        return callback(false);
-                    }
+                    return callback('success');
                 }
             );
         }
+
+        function onMarketBatchDrain() {
+            if (isQueueIdle(marketOverpricedQueue) && isQueueIdle(marketRemoveQueue)) {
+                finishBatchIfActive();
+            }
+        }
+
+        marketOverpricedQueue.drain(() => {
+            onMarketBatchDrain();
+        });
+
+        marketRemoveQueue.drain(() => {
+            onMarketBatchDrain();
+        });
+
+        batchStopHandlers.push(() => {
+            marketOverpricedQueue.resume();
+            marketRemoveQueue.resume();
+        });
 
         const marketListingsItemsQueue = async.queue(
             (listing, next) => {
@@ -3240,7 +3534,7 @@
             market_listing_see.addClass('list');
 
             $('.market_listing_table_header', market_listing_see.parent()).
-                append('<input class="search" id="market_name_search" placeholder="Search..." />');
+                append('<input class="search" id="market_name_search" placeholder="搜索..." />');
 
             const options = {
                 valueNames: [
@@ -3308,7 +3602,7 @@
                 $('.market_pagesize_options').hide();
 
                 // Show the spinner so the user knows that something is going on.
-                renderSpinner('Loading market listings');
+                renderSpinner('正在加载市场挂单');
 
                 while (currentCount < totalCount) {
                     marketListingsItemsQueue.push(currentCount);
@@ -3369,8 +3663,61 @@
                 if ($('.market_select_item', selectionGroup).length == 0) { // If there are no items to select, keep it at Select all.
                     invert = false;
                 }
-                $('.select_all > span', selectionGroup).text(invert ? 'Deselect all' : 'Select all');
+                $('.select_all > span', selectionGroup).text(invert ? '取消全选' : '全选');
             });
+        }
+
+        // 解析 Steam 市场挂单日期：兼容中文（12月26日 / 2025年12月26日）、ISO 与英文格式。
+        function parseListingDate(text) {
+            const value = String(text || '').trim();
+            if (!value) {
+                return null;
+            }
+
+            let match = value.match(/(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
+            if (match != null) {
+                return {
+                    hasYear: Boolean(match[1]),
+                    date: luxon.DateTime.local(match[1] ? parseInt(match[1], 10) : 2000, parseInt(match[2], 10), parseInt(match[3], 10))
+                };
+            }
+
+            match = value.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+            if (match != null) {
+                return {
+                    hasYear: true,
+                    date: luxon.DateTime.local(parseInt(match[1], 10), parseInt(match[2], 10), parseInt(match[3], 10))
+                };
+            }
+
+            const formats = [
+                { format: 'd MMM yyyy', hasYear: true },
+                { format: 'MMM d, yyyy', hasYear: true },
+                { format: 'MMM d yyyy', hasYear: true },
+                { format: 'd MMM', hasYear: false },
+                { format: 'MMM d', hasYear: false }
+            ];
+            for (const item of formats) {
+                const parsed = luxon.DateTime.fromString(value, item.format, { locale: 'en' });
+                if (parsed.isValid) {
+                    return { hasYear: item.hasYear, date: parsed };
+                }
+            }
+
+            return null;
+        }
+
+        function getListingDateValue(text, currentMonth, currentYear) {
+            const parsed = parseListingDate(text);
+            if (parsed == null) {
+                return null;
+            }
+
+            let year = parsed.hasYear ? parsed.date.year : currentYear;
+            if (!parsed.hasYear && parsed.date.month > currentMonth) {
+                year -= 1;
+            }
+            return parsed.date.set({ year }).startOf('day').toMillis();
         }
 
         // Sort the market listings.
@@ -3431,7 +3778,9 @@
                     }
                 });
             } else if (isDateOrQuantity) {
-                const currentMonth = luxon.DateTime.local().month;
+                const now = luxon.DateTime.local();
+                const currentMonth = now.month;
+                const currentYear = now.year;
 
                 if (isBuyOrder) {
                     list.sort('market_listing_buyorder_qty', {
@@ -3447,27 +3796,14 @@
                     list.sort('market_listing_listed_date', {
                         order: asc ? 'asc' : 'desc',
                         sortFunction: function (a, b) {
-                            let firstDate = luxon.DateTime.fromString(a.values().market_listing_listed_date.trim(), 'd MMM');
-                            let secondDate = luxon.DateTime.fromString(b.values().market_listing_listed_date.trim(), 'd MMM');
+                            const firstValue = getListingDateValue(a.values().market_listing_listed_date, currentMonth, currentYear);
+                            const secondValue = getListingDateValue(b.values().market_listing_listed_date, currentMonth, currentYear);
 
-                            if (firstDate == null || secondDate == null) {
+                            if (firstValue == null || secondValue == null) {
                                 return 0;
                             }
 
-                            if (firstDate.month > currentMonth) {
-                                firstDate = firstDate.plus({ years: -1 });
-                            }
-                            if (secondDate.month > currentMonth) {
-                                secondDate = secondDate.plus({ years: -1 });
-                            }
-
-                            if (firstDate > secondDate) {
-                                return 1;
-                            }
-                            if (firstDate === secondDate) {
-                                return 0;
-                            }
-                            return -1;
+                            return firstValue - secondValue;
                         }
                     });
                 }
@@ -3522,6 +3858,11 @@
 
         }
 
+        function getListingElementFromId(listingid) {
+            const listing = getListingFromLists(listingid);
+            return listing != null && listing.elm != null ? listing.elm : null;
+        }
+
         function removeListingFromLists(listingid) {
             for (let i = 0; i < marketLists.length; i++) {
                 marketLists[i].remove('market_listing_item_name', `mylisting_${listingid}_name`);
@@ -3537,35 +3878,35 @@
             // Sell orders.
             $('.my_market_header').first().append(`<div class="market_listing_buttons">
                 <a class="item_market_action_button item_market_action_button_green select_all market_listing_button">
-                    <span class="item_market_action_button_contents">Select all</span>
+                    <span class="item_market_action_button_contents">全选</span>
                 </a>
                 <a class="item_market_action_button item_market_action_button_green select_five_from_page market_listing_button">
-                    <span class="item_market_action_button_contents">Select 5</span>
+                    <span class="item_market_action_button_contents">选择 5 件</span>
                 </a>
                 <a class="item_market_action_button item_market_action_button_green select_twentyfive_from_page market_listing_button">
-                    <span class="item_market_action_button_contents">Select 25</span>
+                    <span class="item_market_action_button_contents">选择 25 件</span>
                 </a>
                 <a class="item_market_action_button item_market_action_button_green remove_selected market_listing_button">
-                    <span class="item_market_action_button_contents">Remove selected</span>
+                    <span class="item_market_action_button_contents">移除所选</span>
                 </a>
                 <a class="item_market_action_button item_market_action_button_green relist_selected market_listing_button" style="margin-left:auto">
-                    <span class="item_market_action_button_contents">Relist selected</span>
+                    <span class="item_market_action_button_contents">重新上架所选</span>
                 </a>
                 <a class="item_market_action_button item_market_action_button_green relist_overpriced market_listing_button">
-                    <span class="item_market_action_button_contents">Relist overpriced</span>
+                    <span class="item_market_action_button_contents">重新上架定价过高项</span>
                 </a>
                 <a class="item_market_action_button item_market_action_button_green select_overpriced market_listing_button">
-                    <span class="item_market_action_button_contents">Select overpriced</span>
+                    <span class="item_market_action_button_contents">选择定价过高项</span>
                 </a>
             </div>`);
 
             // Listings confirmations and buy orders.
             $('.my_market_header').slice(1).append(`<div class="market_listing_buttons">
                 <a class="item_market_action_button item_market_action_button_green select_all market_listing_button">
-                    <span class="item_market_action_button_contents">Select all</span>
+                    <span class="item_market_action_button_contents">全选</span>
                 </a>
                 <a class="item_market_action_button item_market_action_button_green remove_selected market_listing_button">
-                    <span class="item_market_action_button_contents">Remove selected</span>
+                    <span class="item_market_action_button_contents">移除所选</span>
                 </a>
             </div>`);
 
@@ -3666,6 +4007,10 @@
             });
 
             $('.remove_selected').on('click', '*', function () {
+                if (isBatchBusy()) {
+                    return;
+                }
+
                 const selectionGroup = $(this).parent().parent().parent().parent();
                 const marketList = getListFromContainer(selectionGroup);
 
@@ -3673,17 +4018,41 @@
                     return;
                 }
 
+                const listingIds = [];
                 for (let i = 0; i < marketList.matchingItems.length; i++) {
                     if ($('.market_select_item', $(marketList.matchingItems[i].elm)).prop('checked')) {
                         const listingid = replaceNonNumbers(marketList.matchingItems[i].values().market_listing_item_name);
-
-                        const listingUI = $(getListingFromLists(listingid).elm);
-                        listingUI.addClass('removing');
-
-                        marketRemoveQueue.push(listingid);
-                        increaseMarketProgressMax();
+                        if (getListingElementFromId(listingid) != null && !listingIds.includes(listingid)) {
+                            listingIds.push(listingid);
+                        }
                     }
                 }
+
+                if (listingIds.length == 0) {
+                    showSeeMessageDialog('未选择挂单', '请先勾选要移除的市场挂单。');
+                    return;
+                }
+
+                showSeeConfirmDialog({
+                    title: '确认移除挂单',
+                    message: `即将移除 ${listingIds.length} 个市场挂单（出售挂单或求购单）。`,
+                    note: '移除后挂单会立即下架，物品或资金将按 Steam 规则退回；此操作不可撤销。',
+                    confirmText: '开始移除'
+                }).then((confirmed) => {
+                    if (!confirmed) {
+                        return;
+                    }
+
+                    beginBatch('remove', '移除挂单', listingIds.length);
+                    listingIds.forEach((listingid) => {
+                        const listingElm = getListingElementFromId(listingid);
+                        if (listingElm != null) {
+                            $(listingElm).addClass('removing');
+                        }
+                        marketRemoveQueue.push(listingid);
+                        increaseMarketProgressMax();
+                    });
+                });
             });
 
             $('.market_relist_auto').change(() => {
@@ -3691,6 +4060,10 @@
             });
 
             $('.relist_overpriced').on('click', '*', function () {
+                if (isBatchBusy()) {
+                    return;
+                }
+
                 const selectionGroup = $(this).parent().parent().parent().parent();
                 const marketList = getListFromContainer(selectionGroup);
 
@@ -3698,15 +4071,47 @@
                     return;
                 }
 
+                const seenIds = new Set();
+                const tasks = [];
                 for (let i = 0; i < marketList.matchingItems.length; i++) {
                     if ($(marketList.matchingItems[i].elm).hasClass('overpriced')) {
                         const listingid = replaceNonNumbers(marketList.matchingItems[i].values().market_listing_item_name);
-                        queueOverpricedItemListing(listingid);
+                        if (seenIds.has(listingid)) {
+                            continue;
+                        }
+                        seenIds.add(listingid);
+                        const task = getOverpricedListingTask(listingid);
+                        if (task != null) {
+                            tasks.push(task);
+                        }
                     }
                 }
+
+                if (tasks.length == 0) {
+                    showSeeMessageDialog('没有可重新上架的挂单', '当前列表中没有可重新上架的定价过高挂单。');
+                    return;
+                }
+
+                showSeeConfirmDialog({
+                    title: '确认重新上架定价过高挂单',
+                    message: `即将重新上架 ${tasks.length} 个定价过高的挂单。`,
+                    note: '将先移除旧挂单，再按当前价格设置重新上架；可能产生 Steam 市场手续费，且操作不可撤销。',
+                    confirmText: '开始重新上架'
+                }).then((confirmed) => {
+                    if (!confirmed) {
+                        return;
+                    }
+
+                    beginBatch('relist', '重新上架挂单', tasks.length);
+                    tasks.forEach((task) => enqueueOverpricedListing(task, true));
+                });
             });
 
             $('.relist_selected').on('click', '*', function () {
+                if (isBatchBusy()) {
+                    return;
+                }
+
                 const selectionGroup = $(this).parent().parent().parent().parent();
                 const marketList = getListFromContainer(selectionGroup);
 
@@ -3714,16 +4119,44 @@
                     return;
                 }
 
+                const seenIds = new Set();
+                const tasks = [];
                 for (let i = 0; i < marketList.matchingItems.length; i++) {
                     if ($(marketList.matchingItems[i].elm) && $('.market_select_item', $(marketList.matchingItems[i].elm)).prop('checked')) {
                         const listingid = replaceNonNumbers(marketList.matchingItems[i].values().market_listing_item_name);
-                        queueOverpricedItemListing(listingid);
+                        if (seenIds.has(listingid)) {
+                            continue;
+                        }
+                        seenIds.add(listingid);
+                        const task = getOverpricedListingTask(listingid);
+                        if (task != null) {
+                            tasks.push(task);
+                        }
                     }
                 }
+
+                if (tasks.length == 0) {
+                    showSeeMessageDialog('没有可重新上架的挂单', '所选项中包含可重新上架的挂单（求购单无法重新上架）。');
+                    return;
+                }
+
+                showSeeConfirmDialog({
+                    title: '确认重新上架所选挂单',
+                    message: `即将重新上架所选的 ${tasks.length} 个挂单。`,
+                    note: '将先移除旧挂单，再按当前价格设置重新上架；可能产生 Steam 市场手续费，且操作不可撤销。',
+                    confirmText: '开始重新上架'
+                }).then((confirmed) => {
+                    if (!confirmed) {
+                        return;
+                    }
+
+                    beginBatch('relist', '重新上架挂单', tasks.length);
+                    tasks.forEach((task) => enqueueOverpricedListing(task, true));
+                });
             });
 
             $('#see_settings').remove();
-            $('#global_action_menu').prepend('<span id="see_settings"><a href="javascript:void(0)">⬖ Steam Economy Enhancer</a></span>');
+            $('#global_action_menu').prepend('<span id="see_settings"><a href="javascript:void(0)">⬖ Steam 经济增强器</a></span>');
             $('#see_settings').on('click', '*', () => openSettings());
 
             processMarketListings();
@@ -3740,8 +4173,8 @@
             // Ensure the controls exist and we haven't already injected our jumper
             if (controlsDiv.length > 0 && $('#see_page_jump').length === 0) {
                 const jumpContainer = $('<span id="see_page_jump"></span>');
-                const input = $('<input type="number" min="1" placeholder="Page" />');
-                const btn = $('<span class="btn_green_white_innerfade btn_small" style="cursor: pointer;"><span>Jump</span></span>');
+                const input = $('<input type="number" min="1" placeholder="页码" />');
+                const btn = $('<span class="btn_green_white_innerfade btn_small" style="cursor: pointer;"><span>跳转</span></span>');
 
                 jumpContainer.append(input).append(btn);
                 controlsDiv.append(jumpContainer);
@@ -3846,7 +4279,7 @@
                         text += ` (${rgItem.type})`;
                     }
                 } else {
-                    text = 'Unknown Item';
+                    text = '未知物品';
                 }
 
                 if (text in total) {
@@ -3868,13 +4301,13 @@
                 return a[1] - b[1];
             }).reverse();
 
-            let totalText = `<strong>Number of unique items: ${sortable.length}, worth ${formatPrice(totalPrice)}<br/><br/></strong>`;
+            let totalText = `<strong>不同物品数量：${sortable.length}，总价值 ${formatPrice(totalPrice)}<br/><br/></strong>`;
             let totalNumOfItems = 0;
             for (let i = 0; i < sortable.length; i++) {
-                totalText += `${sortable[i][1]}x ${sortable[i][0]}<br/>`;
+                totalText += `${sortable[i][1]}x ${escapeHtml(sortable[i][0])}<br/>`;
                 totalNumOfItems += sortable[i][1];
             }
-            totalText += `<br/><strong>Total items: ${totalNumOfItems}</strong><br/>`;
+            totalText += `<br/><strong>物品总数：${totalNumOfItems}</strong><br/>`;
 
             return totalText;
         }
@@ -3956,7 +4389,7 @@
         const appendSelectPageButton = () => {
             $('#inventory_displaycontrols').append(`<div class="trade_offer_buttons">
               <a class="item_market_action_button item_market_action_button_green select_all">
-                  <span class="item_market_action_button_contents" style="text-transform:none">Select all from page</span>
+                  <span class="item_market_action_button_contents" style="text-transform:none">全选本页物品</span>
               </a>
           </div>`);
 
@@ -3988,77 +4421,130 @@
     //#endregion
 
     //#region Settings
+    // 按钱包币种给出的参考价格区间（单位：钱包主币种，填写后仍可手动修改，确认后才保存）。
+    const SETTING_PRICE_PRESETS = {
+        USD: { normal: [0.05, 2.5], foil: [0.15, 10], misc: [0.05, 10] },
+        EUR: { normal: [0.05, 2.5], foil: [0.15, 10], misc: [0.05, 10] },
+        GBP: { normal: [0.05, 2], foil: [0.15, 10], misc: [0.05, 8] },
+        CNY: { normal: [0.3, 20], foil: [1, 100], misc: [0.3, 80] },
+        HKD: { normal: [0.5, 20], foil: [1, 100], misc: [0.5, 80] },
+        TWD: { normal: [2, 100], foil: [5, 500], misc: [2, 400] },
+        JPY: { normal: [10, 500], foil: [30, 2000], misc: [10, 1500] },
+        KRW: { normal: [100, 5000], foil: [300, 20000], misc: [100, 15000] }
+    };
+
     function openSettings() {
         const price_options = $(`<div id="see_settings_modal">
             <div>
-                Calculate prices as the:&nbsp;
+                价格计算方式：&nbsp;
                 <select id="${SETTING_PRICE_ALGORITHM}">
-                    <option value="1"${getSettingWithDefault(SETTING_PRICE_ALGORITHM) == 1 ? 'selected="selected"' : ''}>Maximum of the average history and lowest sell listing</option>
-                    <option value="2" ${getSettingWithDefault(SETTING_PRICE_ALGORITHM) == 2 ? 'selected="selected"' : ''}>Lowest sell listing</option>
-                    <option value="3" ${getSettingWithDefault(SETTING_PRICE_ALGORITHM) == 3 ? 'selected="selected"' : ''}>Highest current buy order or lowest sell listing</option>
-                    <option value="4" ${getSettingWithDefault(SETTING_PRICE_ALGORITHM) == 4 ? 'selected="selected"' : ''}>Average history only</option>
+                    <option value="1"${getSettingWithDefault(SETTING_PRICE_ALGORITHM) == 1 ? 'selected="selected"' : ''}>历史均价与最低出售挂单中的较高者</option>
+                    <option value="2" ${getSettingWithDefault(SETTING_PRICE_ALGORITHM) == 2 ? 'selected="selected"' : ''}>最低出售挂单</option>
+                    <option value="3" ${getSettingWithDefault(SETTING_PRICE_ALGORITHM) == 3 ? 'selected="selected"' : ''}>当前最高求购价或最低出售挂单</option>
+                    <option value="4" ${getSettingWithDefault(SETTING_PRICE_ALGORITHM) == 4 ? 'selected="selected"' : ''}>仅使用历史均价</option>
                 </select>
             </div>
             <div style="margin-top:6px;">
-                Hours to use for the average history calculated price:&nbsp;
+                计算历史均价所用的时间范围（小时）：&nbsp;
                 <input type="number" min="0" step="2" id="${SETTING_PRICE_HISTORY_HOURS}" value=${getSettingWithDefault(SETTING_PRICE_HISTORY_HOURS)}>
             </div>
             <div style="margin-top:6px;">
-                The value to add to the calculated price (minimum and maximum are respected):&nbsp;
+                在计算出的价格上增加的金额（仍受最低/最高价限制）：&nbsp;
                 <input type="number" step="0.01" id="${SETTING_PRICE_OFFSET}" value=${getSettingWithDefault(SETTING_PRICE_OFFSET)}>
             </div>
             <div style="margin-top:6px">
-                Use the second lowest sell listing when the lowest sell listing has a low quantity:&nbsp;
+                当最低出售挂单数量很少时，改用第二低出售挂单：&nbsp;
                 <input type="checkbox" id="${SETTING_PRICE_IGNORE_LOWEST_Q}" ${getSettingWithDefault(SETTING_PRICE_IGNORE_LOWEST_Q) == 1 ? 'checked' : ''}>
             </div>
             <div style="margin-top:6px;">
-                Don't check market listings with prices of and below:&nbsp;
+                不检查价格低于或等于以下数值的挂单：&nbsp;
                 <input type="number" step="0.01" id="${SETTING_PRICE_MIN_CHECK_PRICE}" value=${getSettingWithDefault(SETTING_PRICE_MIN_CHECK_PRICE)}>
             </div>
             <div style="margin-top:6px;">
-                Don't list market listings with prices of and below:&nbsp;
+                不上架价格低于或等于以下数值的物品：&nbsp;
                 <input type="number" step="0.01" id="${SETTING_PRICE_MIN_LIST_PRICE}" value=${getSettingWithDefault(SETTING_PRICE_MIN_LIST_PRICE)}>
             </div>
             <div style="margin-top:24px">
-                Show price labels in inventory:&nbsp;
+                在库存中显示价格标签：&nbsp;
                 <input type="checkbox" id="${SETTING_INVENTORY_PRICE_LABELS}" ${getSettingWithDefault(SETTING_INVENTORY_PRICE_LABELS) == 1 ? 'checked' : ''}>
             </div>
             <div style="margin-top:6px">
-                Show price labels in trade offers:&nbsp;
+                在交易报价中显示价格标签：&nbsp;
                 <input type="checkbox" id="${SETTING_TRADEOFFER_PRICE_LABELS}" ${getSettingWithDefault(SETTING_TRADEOFFER_PRICE_LABELS) == 1 ? 'checked' : ''}>
             </div>
             <div style="margin-top:6px">
-                Show quick sell info and buttons:&nbsp;
+                显示快速出售信息与按钮：&nbsp;
                 <input type="checkbox" id="${SETTING_QUICK_SELL_BUTTONS}" ${getSettingWithDefault(SETTING_QUICK_SELL_BUTTONS) == 1 ? 'checked' : ''}>
             </div>
             <div style="margin-top:24px;">
-                Minimum:&nbsp;
+                普通卡牌价格：最低&nbsp;
                 <input type="number" step="0.01" id="${SETTING_MIN_NORMAL_PRICE}" value=${getSettingWithDefault(SETTING_MIN_NORMAL_PRICE)}>
-                &nbsp;and maximum:&nbsp;
+                &nbsp;最高&nbsp;
                 <input type="number" step="0.01" id="${SETTING_MAX_NORMAL_PRICE}" value=${getSettingWithDefault(SETTING_MAX_NORMAL_PRICE)}>
-                &nbsp;price for normal cards
             </div>
             <div style="margin-top:6px;">
-                Minimum:&nbsp;
+                闪亮卡牌（Foil）价格：最低&nbsp;
                 <input type="number" step="0.01" id="${SETTING_MIN_FOIL_PRICE}" value=${getSettingWithDefault(SETTING_MIN_FOIL_PRICE)}>
-                &nbsp;and maximum:&nbsp;
+                &nbsp;最高&nbsp;
                 <input type="number" step="0.01" id="${SETTING_MAX_FOIL_PRICE}" value=${getSettingWithDefault(SETTING_MAX_FOIL_PRICE)}>
-                &nbsp;price for foil cards
             </div>
             <div style="margin-top:6px;">
-                Minimum:&nbsp;
+                其他物品价格：最低&nbsp;
                 <input type="number" step="0.01" id="${SETTING_MIN_MISC_PRICE}" value=${getSettingWithDefault(SETTING_MIN_MISC_PRICE)}>
-                &nbsp;and maximum:&nbsp;
+                &nbsp;最高&nbsp;
                 <input type="number" step="0.01" id="${SETTING_MAX_MISC_PRICE}" value=${getSettingWithDefault(SETTING_MAX_MISC_PRICE)}>
-                &nbsp;price for other items
             </div>
             <div style="margin-top:6px;">
-                Automatically relist overpriced market listings (slow on large inventories):&nbsp;
+                自动重新上架定价过高的挂单（库存较多时较慢）：&nbsp;
                 <input id="${SETTING_RELIST_AUTOMATICALLY}" class="market_relist_auto" type="checkbox" ${getSettingWithDefault(SETTING_RELIST_AUTOMATICALLY) == 1 ? 'checked' : ''}>
+            </div>
+            <div style="margin-top:16px; display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                <a href="javascript:void(0)" id="see_settings_fill_preset" class="btn_green_white_innerfade btn_small"><span>填入推荐价格区间（${escapeHtml(currencyCode || 'USD')}）</span></a>
+                <a href="javascript:void(0)" id="see_settings_restore_defaults" class="btn_darkblue_white_innerfade btn_small"><span>恢复默认设置</span></a>
+                <span id="see_settings_hint" style="color:#8f98a0; font-size:12px;"></span>
             </div>
         </div>`);
 
-        unsafeWindow.ShowConfirmDialog('Steam Economy Enhancer', price_options).done(() => {
+        const fillSettingValue = (id, value) => {
+            $(`#${id}`, price_options).val(value);
+        };
+        const fillSettingChecked = (id, value) => {
+            $(`#${id}`, price_options).prop('checked', value == 1);
+        };
+
+        price_options.on('click', '#see_settings_fill_preset', () => {
+            const code = String(currencyCode || 'USD').toUpperCase();
+            const preset = SETTING_PRICE_PRESETS[code] || SETTING_PRICE_PRESETS.USD;
+            fillSettingValue(SETTING_MIN_NORMAL_PRICE, preset.normal[0]);
+            fillSettingValue(SETTING_MAX_NORMAL_PRICE, preset.normal[1]);
+            fillSettingValue(SETTING_MIN_FOIL_PRICE, preset.foil[0]);
+            fillSettingValue(SETTING_MAX_FOIL_PRICE, preset.foil[1]);
+            fillSettingValue(SETTING_MIN_MISC_PRICE, preset.misc[0]);
+            fillSettingValue(SETTING_MAX_MISC_PRICE, preset.misc[1]);
+            $('#see_settings_hint', price_options).text(`已填入 ${code} 参考区间（点“确定”后保存）。`);
+        });
+
+        price_options.on('click', '#see_settings_restore_defaults', () => {
+            fillSettingValue(SETTING_PRICE_ALGORITHM, settingDefaults[SETTING_PRICE_ALGORITHM]);
+            fillSettingValue(SETTING_PRICE_HISTORY_HOURS, settingDefaults[SETTING_PRICE_HISTORY_HOURS]);
+            fillSettingValue(SETTING_PRICE_OFFSET, settingDefaults[SETTING_PRICE_OFFSET]);
+            fillSettingValue(SETTING_PRICE_MIN_CHECK_PRICE, settingDefaults[SETTING_PRICE_MIN_CHECK_PRICE]);
+            fillSettingValue(SETTING_PRICE_MIN_LIST_PRICE, settingDefaults[SETTING_PRICE_MIN_LIST_PRICE]);
+            fillSettingValue(SETTING_MIN_NORMAL_PRICE, settingDefaults[SETTING_MIN_NORMAL_PRICE]);
+            fillSettingValue(SETTING_MAX_NORMAL_PRICE, settingDefaults[SETTING_MAX_NORMAL_PRICE]);
+            fillSettingValue(SETTING_MIN_FOIL_PRICE, settingDefaults[SETTING_MIN_FOIL_PRICE]);
+            fillSettingValue(SETTING_MAX_FOIL_PRICE, settingDefaults[SETTING_MAX_FOIL_PRICE]);
+            fillSettingValue(SETTING_MIN_MISC_PRICE, settingDefaults[SETTING_MIN_MISC_PRICE]);
+            fillSettingValue(SETTING_MAX_MISC_PRICE, settingDefaults[SETTING_MAX_MISC_PRICE]);
+            fillSettingChecked(SETTING_PRICE_IGNORE_LOWEST_Q, settingDefaults[SETTING_PRICE_IGNORE_LOWEST_Q]);
+            fillSettingChecked(SETTING_INVENTORY_PRICE_LABELS, settingDefaults[SETTING_INVENTORY_PRICE_LABELS]);
+            fillSettingChecked(SETTING_TRADEOFFER_PRICE_LABELS, settingDefaults[SETTING_TRADEOFFER_PRICE_LABELS]);
+            fillSettingChecked(SETTING_QUICK_SELL_BUTTONS, settingDefaults[SETTING_QUICK_SELL_BUTTONS]);
+            fillSettingChecked(SETTING_RELIST_AUTOMATICALLY, settingDefaults[SETTING_RELIST_AUTOMATICALLY]);
+            $('#see_settings_hint', price_options).text('已填入默认设置（点“确定”后保存）。');
+        });
+
+        unsafeWindow.ShowConfirmDialog('Steam 经济增强器', price_options).done(() => {
             setSetting(SETTING_MIN_NORMAL_PRICE, $(`#${SETTING_MIN_NORMAL_PRICE}`, price_options).val());
             setSetting(SETTING_MAX_NORMAL_PRICE, $(`#${SETTING_MAX_NORMAL_PRICE}`, price_options).val());
             setSetting(SETTING_MIN_FOIL_PRICE, $(`#${SETTING_MIN_FOIL_PRICE}`, price_options).val());
@@ -4130,6 +4616,30 @@
 
         #see_page_jump { margin-left: 15px; display: inline-block; }
         #see_page_jump > input { width: 60px; margin-right: 8px; background-color: #1b2838; color: #fff; border: 1px solid #4582a5; padding: 2px 5px; }
+
+        .see_modal_overlay { position: fixed; inset: 0; z-index: 100000; background: rgba(0, 0, 0, 0.65); display: flex; align-items: center; justify-content: center; padding: 16px; }
+        .see_modal { width: 100%; max-width: 420px; background: #1b2838; color: #c7d5e0; border: 1px solid #2a475e; border-radius: 4px; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5); padding: 18px; font-family: "Motiva Sans", Arial, sans-serif; }
+        .see_modal_title { font-size: 18px; font-weight: 600; color: #ffffff; margin-bottom: 10px; }
+        .see_modal_message { font-size: 14px; line-height: 1.6; color: #c7d5e0; word-break: break-word; }
+        .see_modal_note { font-size: 12px; line-height: 1.5; color: #8f98a0; margin-top: 8px; }
+        .see_modal_actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+        .see_modal_button { cursor: pointer; border: none; border-radius: 2px; padding: 8px 16px; font-size: 14px; color: #ffffff; }
+        .see_modal_button_primary { background: #3571a5; }
+        .see_modal_button_secondary { background: #3d4450; }
+        .see_modal_button_danger { background: #a94b42; }
+        .see_modal_button:hover { filter: brightness(1.12); }
+
+        .see_batch_bar { position: fixed; right: 16px; bottom: 16px; z-index: 99999; max-width: min(520px, calc(100vw - 32px)); display: flex; align-items: center; gap: 10px; padding: 10px 12px; background: rgba(23, 35, 48, 0.96); border: 1px solid #2a475e; border-radius: 4px; color: #c7d5e0; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45); font-family: "Motiva Sans", Arial, sans-serif; }
+        .see_batch_bar[hidden] { display: none; }
+        .see_batch_bar_text { font-size: 12px; line-height: 1.5; word-break: break-word; }
+        .see_batch_button { cursor: pointer; border: none; border-radius: 2px; padding: 6px 10px; font-size: 12px; color: #ffffff; white-space: nowrap; }
+        .see_batch_stop { background: #a94b42; }
+        .see_batch_close { background: #3d4450; }
+        .see_batch_bar.see_batch_done { border-color: #407736; }
+        .see_batch_bar.see_batch_stopped { border-color: #908F44; }
+
+        .see_request_stopped_notice { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 100001; display: flex; align-items: center; gap: 12px; padding: 10px 14px; background: #8A4243; color: #ffffff; border-radius: 4px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45); font-family: "Motiva Sans", Arial, sans-serif; font-size: 13px; max-width: calc(100vw - 24px); }
+        .see_request_stopped_notice button { cursor: pointer; border: none; border-radius: 2px; padding: 5px 10px; background: rgba(0, 0, 0, 0.35); color: #ffffff; font-size: 12px; white-space: nowrap; }
     `);
 
     $(document).ready(() => {
@@ -4150,6 +4660,301 @@
             initializeTradeOfferUI();
         }
     });
+
+    //#region Batch UI
+    let requestStoppedNoticeShown = false;
+
+    function showRequestStoppedNotice() {
+        if (requestStoppedNoticeShown) {
+            return;
+        }
+        requestStoppedNoticeShown = true;
+
+        const notice = document.createElement('div');
+        notice.id = 'see_request_stopped_notice';
+        notice.className = 'see_request_stopped_notice';
+
+        const text = document.createElement('span');
+        text.textContent = '连续多次请求失败，自动操作已暂停。请刷新页面后重试。';
+
+        const reloadButton = document.createElement('button');
+        reloadButton.type = 'button';
+        reloadButton.textContent = '刷新页面';
+        reloadButton.addEventListener('click', () => window.location.reload());
+
+        notice.appendChild(text);
+        notice.appendChild(reloadButton);
+        document.body.appendChild(notice);
+    }
+
+    function showSeeDialog(options) {
+        return new Promise((resolve) => {
+            const overlay = document.createElement('div');
+            overlay.className = 'see_modal_overlay';
+
+            const dialog = document.createElement('div');
+            dialog.className = 'see_modal';
+            dialog.setAttribute('role', 'dialog');
+            dialog.setAttribute('aria-modal', 'true');
+
+            const title = document.createElement('div');
+            title.className = 'see_modal_title';
+            title.textContent = options.title || 'Steam 经济增强器';
+
+            const message = document.createElement('div');
+            message.className = 'see_modal_message';
+            message.textContent = options.message || '';
+
+            dialog.appendChild(title);
+            dialog.appendChild(message);
+
+            if (options.note) {
+                const note = document.createElement('div');
+                note.className = 'see_modal_note';
+                note.textContent = options.note;
+                dialog.appendChild(note);
+            }
+
+            const actions = document.createElement('div');
+            actions.className = 'see_modal_actions';
+
+            let cancelButton = null;
+            if (options.cancelText !== null) {
+                cancelButton = document.createElement('button');
+                cancelButton.type = 'button';
+                cancelButton.className = 'see_modal_button see_modal_button_secondary';
+                cancelButton.textContent = options.cancelText || '取消';
+                actions.appendChild(cancelButton);
+            }
+
+            const confirmButton = document.createElement('button');
+            confirmButton.type = 'button';
+            confirmButton.className = `see_modal_button ${options.danger ? 'see_modal_button_danger' : 'see_modal_button_primary'}`;
+            confirmButton.textContent = options.confirmText || '确定';
+            actions.appendChild(confirmButton);
+            dialog.appendChild(actions);
+            overlay.appendChild(dialog);
+
+            const close = (result) => {
+                document.removeEventListener('keydown', onKeyDown, true);
+                overlay.remove();
+                resolve(result);
+            };
+            const onKeyDown = (event) => {
+                if (event.key === 'Escape') {
+                    event.preventDefault();
+                    close(false);
+                } else if (event.key === 'Enter' && (options.cancelText === null || document.activeElement === confirmButton)) {
+                    event.preventDefault();
+                    close(true);
+                }
+            };
+
+            document.addEventListener('keydown', onKeyDown, true);
+            overlay.addEventListener('mousedown', (event) => {
+                if (event.target === overlay) {
+                    close(false);
+                }
+            });
+            confirmButton.addEventListener('click', () => close(true));
+            if (cancelButton != null) {
+                cancelButton.addEventListener('click', () => close(false));
+                cancelButton.focus();
+            } else {
+                confirmButton.focus();
+            }
+
+            document.body.appendChild(overlay);
+        });
+    }
+
+    function showSeeConfirmDialog(options) {
+        return showSeeDialog({
+            cancelText: '取消',
+            confirmText: '继续',
+            danger: true,
+            ...options
+        });
+    }
+
+    function showSeeMessageDialog(title, message) {
+        return showSeeDialog({
+            title,
+            message,
+            cancelText: null,
+            confirmText: '知道了'
+        });
+    }
+
+    function getBatchBar() {
+        let bar = document.getElementById('see_batch_bar');
+        if (bar != null) {
+            return bar;
+        }
+
+        bar = document.createElement('div');
+        bar.id = 'see_batch_bar';
+        bar.className = 'see_batch_bar';
+        bar.hidden = true;
+        bar.innerHTML = '<div class="see_batch_bar_text" id="see_batch_bar_text"></div>' +
+            '<button type="button" class="see_batch_button see_batch_stop" id="see_batch_stop">停止当前任务</button>' +
+            '<button type="button" class="see_batch_button see_batch_close" id="see_batch_close" hidden>关闭</button>';
+        document.body.appendChild(bar);
+
+        bar.querySelector('#see_batch_stop').addEventListener('click', stopCurrentBatch);
+        bar.querySelector('#see_batch_close').addEventListener('click', () => {
+            if (!batchState.active) {
+                bar.hidden = true;
+            }
+        });
+
+        return bar;
+    }
+
+    function beginBatch(kind, label, total) {
+        batchState.active = true;
+        batchState.stopped = false;
+        batchState.kind = kind;
+        batchState.label = label;
+        batchState.total = total;
+        batchState.succeeded = 0;
+        batchState.failed = 0;
+        batchState.skipped = 0;
+        batchState.startedAt = Date.now();
+
+        const bar = getBatchBar();
+        bar.hidden = false;
+        bar.classList.remove('see_batch_done', 'see_batch_stopped');
+        const stopButton = bar.querySelector('#see_batch_stop');
+        const closeButton = bar.querySelector('#see_batch_close');
+        if (stopButton != null) {
+            stopButton.hidden = false;
+        }
+        if (closeButton != null) {
+            closeButton.hidden = true;
+        }
+        updateBatchBar();
+    }
+
+    function updateBatchBar() {
+        if (!batchState.active) {
+            return;
+        }
+
+        const bar = getBatchBar();
+        const text = bar.querySelector('#see_batch_bar_text');
+        if (text == null) {
+            return;
+        }
+
+        const processed = Math.min(batchState.total, batchState.succeeded + batchState.failed + batchState.skipped);
+        const stoppedSuffix = batchState.stopped ? '（正在停止…）' : '';
+        text.textContent = `${batchState.label}：已处理 ${processed}/${batchState.total} 件，成功 ${batchState.succeeded}，失败 ${batchState.failed}，跳过 ${batchState.skipped}${stoppedSuffix}`;
+    }
+
+    function recordBatchResult(result) {
+        if (!batchState.active) {
+            return;
+        }
+
+        if (result === 'success') {
+            batchState.succeeded++;
+        } else if (result === 'failed') {
+            batchState.failed++;
+        } else if (result === 'skipped') {
+            batchState.skipped++;
+        }
+        updateBatchBar();
+    }
+
+    function finishBatch(stopped) {
+        if (!batchState.active) {
+            return;
+        }
+
+        batchState.active = false;
+        batchState.stopped = false;
+
+        const skipped = Math.max(0, batchState.total - batchState.succeeded - batchState.failed);
+        const seconds = Math.max(0, (Date.now() - batchState.startedAt) / 1000);
+        const summary = `${batchState.label}${stopped ? '已停止' : '已完成'}：成功 ${batchState.succeeded} 件，失败 ${batchState.failed} 件，跳过 ${skipped} 件，共 ${batchState.total} 件，用时 ${seconds.toFixed(1)} 秒。`;
+
+        const bar = getBatchBar();
+        bar.hidden = false;
+        bar.classList.toggle('see_batch_done', !stopped);
+        bar.classList.toggle('see_batch_stopped', stopped);
+        const text = bar.querySelector('#see_batch_bar_text');
+        if (text != null) {
+            text.textContent = summary;
+        }
+        const stopButton = bar.querySelector('#see_batch_stop');
+        const closeButton = bar.querySelector('#see_batch_close');
+        if (stopButton != null) {
+            stopButton.hidden = true;
+        }
+        if (closeButton != null) {
+            closeButton.hidden = false;
+        }
+
+        if (currentPage == PAGE_INVENTORY) {
+            logDOM(summary);
+        }
+    }
+
+    function isQueueIdle(queue) {
+        return queue.length() === 0 && (typeof queue.running !== 'function' || queue.running() === 0);
+    }
+
+    function finishBatchIfActive() {
+        if (batchState.active) {
+            finishBatch(batchState.stopped);
+        }
+    }
+
+    function scheduleBatchTimeout(callback, delay) {
+        const entry = { id: null, callback };
+        const effectiveDelay = batchState.stopped ? 0 : delay;
+        entry.id = setTimeout(() => {
+            batchRetryTimers.delete(entry);
+            callback();
+        }, effectiveDelay);
+        batchRetryTimers.add(entry);
+    }
+
+    function stopCurrentBatch() {
+        if (!batchState.active || batchState.stopped) {
+            return;
+        }
+
+        batchState.stopped = true;
+        batchStopHandlers.forEach((handler) => {
+            try {
+                handler();
+            } catch (e) {
+                logConsole(`Failed to run batch stop handler: ${e}`);
+            }
+        });
+        const pendingRetryTimers = Array.from(batchRetryTimers);
+        batchRetryTimers.clear();
+        pendingRetryTimers.forEach((entry) => {
+            clearTimeout(entry.id);
+            entry.callback();
+        });
+
+        const bar = getBatchBar();
+        bar.classList.add('see_batch_stopped');
+        updateBatchBar();
+    }
+
+    function isBatchBusy() {
+        if (!batchState.active) {
+            return false;
+        }
+
+        showSeeMessageDialog('任务进行中', '已有批量任务正在进行，请等待完成，或点击右下角任务栏中的“停止当前任务”。');
+        return true;
+    }
+    //#endregion
 
     function injectCss(css) {
         const head = document.getElementsByTagName('head')[0];
