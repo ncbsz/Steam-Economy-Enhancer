@@ -4,7 +4,7 @@
 // @namespace    https://github.com/Nuklon
 // @author       Nuklon, ncbsz (中文版维护)
 // @license      MIT
-// @version      7.3.2.4
+// @version      7.3.2.5
 // @description  增强 Steam 库存、市场和交易报价页面（简体中文汉化版）。
 // @match        https://steamcommunity.com/id/*/inventory*
 // @match        https://steamcommunity.com/profiles/*/inventory*
@@ -68,6 +68,7 @@
         succeeded: 0,
         failed: 0,
         skipped: 0,
+        waiting: 0,
         startedAt: 0
     };
     const batchStopHandlers = [];
@@ -1409,6 +1410,9 @@
 
         function onQueueDrain() {
             if (isQueueIdle(itemQueue) && isQueueIdle(sellQueue) && isQueueIdle(scrapQueue) && isQueueIdle(boosterQueue)) {
+                if (batchState.waiting > 0) {
+                    return;
+                }
                 removeSpinner();
                 finishBatchIfActive();
             }
@@ -2068,6 +2072,72 @@
             });
         }
 
+        function buildDuplicateItemKey(item) {
+            return item.classid != null
+                ? `class_${item.classid}`
+                : `name_${item.market_hash_name || item.name || item.id}`;
+        }
+
+        function getDuplicateCustomPriceError(sampleItem, cents) {
+            const sellPrice = market.getPriceBeforeFees(cents, sampleItem);
+            if (!(sellPrice > 0)) {
+                return '该价格无法计算卖家到手金额，请调整价格。';
+            }
+            const actualBuyerCents = market.getPriceIncludingFees(sellPrice, sampleItem);
+            if (actualBuyerCents !== cents) {
+                return `所填价格受手续费取整影响，实际挂单价将变为 ${formatPrice(actualBuyerCents)}，请调整价格。`;
+            }
+            return null;
+        }
+
+        function enqueueCustomPricedDuplicateSelections(duplicateGroups, selections) {
+            if (selections == null || selections.length == 0 || isBatchBusy()) {
+                return;
+            }
+
+            const groupByKey = new Map(duplicateGroups.map((group) => [group.key, group]));
+            const tasks = [];
+
+            selections.forEach((selection) => {
+                const group = groupByKey.get(selection.key);
+                if (group == null) {
+                    return;
+                }
+
+                const sellPrice = market.getPriceBeforeFees(selection.priceBuyerCents, group.items[0]);
+                if (!(sellPrice > 0)) {
+                    return;
+                }
+
+                group.items.forEach((item) => {
+                    if (item.queued != null) {
+                        return;
+                    }
+
+                    item.queued = true;
+                    item.countForBatch = true;
+                    tasks.push({ item, sellPrice });
+                });
+            });
+
+            if (tasks.length == 0) {
+                logDOM('没有可出售的重复物品。');
+                return;
+            }
+
+            beginBatch('sell', '自定义价出售', tasks.length);
+            totalNumberOfQueuedItems += tasks.length;
+            tasks.forEach((task) => {
+                sellQueue.push({
+                    item: task.item,
+                    sellPrice: task.sellPrice,
+                    countForBatch: true,
+                    customPrice: true
+                });
+            });
+            renderSpinner(`正在处理 ${tasks.length} 件物品`);
+        }
+
         // 自定义价格批量出售重复物品（同类物品保留 1 件）。
         function openCustomDuplicateSellDialog() {
             if (isBatchBusy()) {
@@ -2087,9 +2157,7 @@
                         return;
                     }
 
-                    const key = item.classid != null
-                        ? `class_${item.classid}`
-                        : `name_${item.market_hash_name || item.name || item.id}`;
+                    const key = buildDuplicateItemKey(item);
                     if (!groupsByKey.has(key)) {
                         groupsByKey.set(key, []);
                     }
@@ -2102,23 +2170,13 @@
                         return;
                     }
 
+                    const sampleItem = entries[1];
                     duplicateGroups.push({
                         key,
                         name: entries[0].name || entries[0].description.name,
                         count: entries.length - 1,
                         items: entries.slice(1),
-                        getPriceError: (cents) => {
-                            const sampleItem = entries[1];
-                            const sellPrice = market.getPriceBeforeFees(cents, sampleItem);
-                            if (!(sellPrice > 0)) {
-                                return '该价格无法计算卖家到手金额，请调整价格。';
-                            }
-                            const actualBuyerCents = market.getPriceIncludingFees(sellPrice, sampleItem);
-                            if (actualBuyerCents !== cents) {
-                                return `所填价格受手续费取整影响，实际挂单价将变为 ${formatPrice(actualBuyerCents)}，请调整价格。`;
-                            }
-                            return null;
-                        }
+                        getPriceError: (cents) => getDuplicateCustomPriceError(sampleItem, cents)
                     });
                 });
 
@@ -2130,57 +2188,162 @@
                 }
 
                 showDuplicatePriceDialog(duplicateGroups).then((selections) => {
-                    if (selections == null || selections.length == 0) {
-                        return;
-                    }
-
-                    if (isBatchBusy()) {
-                        return;
-                    }
-
-                    const groupByKey = new Map(duplicateGroups.map((group) => [group.key, group]));
-                    const tasks = [];
-
-                    selections.forEach((selection) => {
-                        const group = groupByKey.get(selection.key);
-                        if (group == null) {
-                            return;
-                        }
-
-                        const sellPrice = market.getPriceBeforeFees(selection.priceBuyerCents, group.items[0]);
-                        if (!(sellPrice > 0)) {
-                            return;
-                        }
-
-                        group.items.forEach((item) => {
-                            if (item.queued != null) {
-                                return;
-                            }
-
-                            item.queued = true;
-                            item.countForBatch = true;
-                            tasks.push({ item, sellPrice });
-                        });
-                    });
-
-                    if (tasks.length == 0) {
-                        logDOM('没有可出售的重复物品。');
-                        return;
-                    }
-
-                    beginBatch('sell', '自定义价出售', tasks.length);
-                    totalNumberOfQueuedItems += tasks.length;
-                    tasks.forEach((task) => {
-                        sellQueue.push({
-                            item: task.item,
-                            sellPrice: task.sellPrice,
-                            countForBatch: true,
-                            customPrice: true
-                        });
-                    });
-                    renderSpinner(`正在处理 ${tasks.length} 件物品`);
+                    enqueueCustomPricedDuplicateSelections(duplicateGroups, selections);
                 });
             });
+        }
+
+        // 仅针对库存中当前多选的重复物品自定义价格出售（出售所选的全部同类副本）。
+        function openSelectedDuplicateCustomPriceDialog() {
+            if (isBatchBusy()) {
+                return;
+            }
+
+            const selectedIds = new Set(getSelectedItems());
+
+            renderSpinner('正在加载库存物品');
+
+            loadAllInventories().then(() => {
+                removeSpinner();
+
+                const items = getInventoryItems();
+                const groupsByKey = new Map();
+
+                items.forEach((item) => {
+                    if (!item.marketable || item.queued != null) {
+                        return;
+                    }
+
+                    const itemId = String(item.assetid || item.id);
+                    if (!selectedIds.has(itemId)) {
+                        return;
+                    }
+
+                    const key = buildDuplicateItemKey(item);
+                    if (!groupsByKey.has(key)) {
+                        groupsByKey.set(key, []);
+                    }
+                    groupsByKey.get(key).push(item);
+                });
+
+                const duplicateGroups = [];
+                groupsByKey.forEach((entries, key) => {
+                    if (entries.length < 2) {
+                        return;
+                    }
+
+                    const sampleItem = entries[0];
+                    duplicateGroups.push({
+                        key,
+                        name: entries[0].name || entries[0].description.name,
+                        count: entries.length,
+                        items: entries,
+                        getPriceError: (cents) => getDuplicateCustomPriceError(sampleItem, cents)
+                    });
+                });
+
+                duplicateGroups.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'));
+
+                if (duplicateGroups.length == 0) {
+                    showSeeMessageDialog('所选物品中没有重复物品', '请先在库存中选中至少 2 件同类的可出售物品。');
+                    return;
+                }
+
+                showDuplicatePriceDialog(duplicateGroups).then((selections) => {
+                    enqueueCustomPricedDuplicateSelections(duplicateGroups, selections);
+                });
+            });
+        }
+
+        // 按当前市场最低出售挂单价格，直接批量出售所选物品。
+        function sellSelectedItemsAtMarketPrice() {
+            if (isBatchBusy()) {
+                return;
+            }
+
+            getInventorySelectedMarketableItems((items) => {
+                const targets = items.filter((item) => item.queued == null);
+                if (targets.length == 0) {
+                    logDOM('没有可出售的所选物品。');
+                    return;
+                }
+
+                confirmInventoryBatch({
+                    title: '确认按市场价直接出售所选物品',
+                    message: `即将把所选的 ${targets.length} 件物品按当前市场最低出售挂单价格直接上架。`,
+                    note: '仅按当前最低出售挂单价格上架；没有出售挂单的物品将跳过；可能产生 Steam 市场手续费，操作不可撤销。',
+                    confirmText: '开始出售'
+                }, () => runMarketPriceSaleBatch(targets));
+            });
+        }
+
+        function runMarketPriceSaleBatch(targets) {
+            if (isBatchBusy()) {
+                return;
+            }
+
+            beginBatch('sellMarket', '按市场价出售', targets.length);
+            batchState.waiting = 1;
+            totalNumberOfQueuedItems += targets.length;
+            let index = 0;
+
+            const finishFetchPhase = () => {
+                batchState.waiting = 0;
+                // 所有物品都被跳过/停止且队列已空闲时立即汇总；否则等待队列 drain。
+                onQueueDrain();
+            };
+
+            const processNext = () => {
+                if (batchState.stopped || request.stopped) {
+                    finishFetchPhase();
+                    return;
+                }
+
+                if (index >= targets.length) {
+                    finishFetchPhase();
+                    return;
+                }
+
+                const item = targets[index++];
+                if (item.queued != null) {
+                    recordBatchResult('skipped');
+                    processNext();
+                    return;
+                }
+
+                market.getOrderBook(item, true, (error, orderbook) => {
+                    if (batchState.stopped || request.stopped) {
+                        finishFetchPhase();
+                        return;
+                    }
+
+                    if (error || orderbook == null || !(orderbook.lowest_sell_order > 0)) {
+                        recordBatchResult('skipped');
+                        processNext();
+                        return;
+                    }
+
+                    const sellPrice = market.getPriceBeforeFees(orderbook.lowest_sell_order, item);
+                    if (!(sellPrice > 0)) {
+                        recordBatchResult('skipped');
+                        processNext();
+                        return;
+                    }
+
+                    item.queued = true;
+                    item.countForBatch = true;
+                    sellQueue.push({
+                        item: item,
+                        sellPrice: sellPrice,
+                        countForBatch: true,
+                        customPrice: true
+                    });
+                    processNext();
+                });
+            };
+
+            renderSpinner(`正在处理 ${targets.length} 件物品`);
+            processNext();
         }
 
         function sellItems(items) {
@@ -2459,19 +2622,43 @@
                     }
                 });
 
+                const duplicateCandidateItems = marketableItems.filter((item) => item.queued == null);
+                const classCounts = new Map();
+                duplicateCandidateItems.forEach((item) => {
+                    const key = buildDuplicateItemKey(item);
+                    classCounts.set(key, (classCounts.get(key) || 0) + 1);
+                });
+
+                let selectedDuplicateItems = 0;
+                duplicateCandidateItems.forEach((item) => {
+                    if (classCounts.get(buildDuplicateItemKey(item)) >= 2) {
+                        selectedDuplicateItems++;
+                    }
+                });
+
                 const selectedItems = marketableItems.length;
                 if (selectedItems == 0) {
                     $('.sell_selected').hide();
                     $('.sell_manual').hide();
+                    $('.sell_selected_market_price').hide();
                 } else {
                     $('.sell_selected').show();
                     $('.sell_selected > span').text(`出售 ${selectedItems} 件物品`);
+                    $('.sell_selected_market_price').show();
+                    $('.sell_selected_market_price > span').text(`按市场价出售所选（${selectedItems} 件）`);
                     if (canSellSelectedItemsManually(marketableItems)) {
                         $('.sell_manual').show();
                         $('.sell_manual > span').text(`手动出售 ${selectedItems} 件物品`);
                     } else {
                         $('.sell_manual').hide();
                     }
+                }
+
+                if (selectedDuplicateItems == 0) {
+                    $('.custom_sell_selected_duplicates').hide();
+                } else {
+                    $('.custom_sell_selected_duplicates').show();
+                    $('.custom_sell_selected_duplicates > span').text(`自定义价出售所选重复物品（${selectedDuplicateItems} 件）`);
                 }
 
                 if (gemItems == 0) {
@@ -2690,6 +2877,8 @@
                 <a class="btn_darkblue_white_innerfade btn_medium_wide cancel_market_listings"><span>一键撤销市场挂单</span></a>
                 <a class="btn_green_white_innerfade btn_medium_wide sell_selected" style="display:none"><span>出售所选物品</span></a>
                 <a class="btn_green_white_innerfade btn_medium_wide sell_manual" style="display:none"><span>手动出售</span></a>
+                <a class="btn_green_white_innerfade btn_medium_wide sell_selected_market_price" style="display:none"><span>按市场价出售所选</span></a>
+                <a class="btn_darkblue_white_innerfade btn_medium_wide custom_sell_selected_duplicates" style="display:none"><span>自定义价出售所选重复物品</span></a>
             `;
 
             if (showMiscOptions) {
@@ -2742,6 +2931,8 @@
                     }
                 );
                 $('.sell_selected').on('click', '*', sellSelectedItems);
+                $('.sell_selected_market_price').on('click', '*', sellSelectedItemsAtMarketPrice);
+                $('.custom_sell_selected_duplicates').on('click', '*', openSelectedDuplicateCustomPriceDialog);
                 $('.sell_all_duplicates').on('click', '*', sellAllDuplicateItems);
                 $('.custom_sell_duplicates').on('click', '*', openCustomDuplicateSellDialog);
                 $('.cancel_market_listings').on('click', '*', openCancelMarketListingsDialog);
@@ -5896,6 +6087,7 @@
         batchState.succeeded = 0;
         batchState.failed = 0;
         batchState.skipped = 0;
+        batchState.waiting = 0;
         batchState.startedAt = Date.now();
 
         const bar = getBatchBar();
@@ -5982,7 +6174,7 @@
     }
 
     function finishBatchIfActive() {
-        if (batchState.active) {
+        if (batchState.active && batchState.waiting === 0) {
             finishBatch(batchState.stopped);
         }
     }
