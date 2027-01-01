@@ -4,7 +4,7 @@
 // @namespace    https://github.com/Nuklon
 // @author       Nuklon, ncbsz (中文版维护)
 // @license      MIT
-// @version      7.3.2.6
+// @version      7.3.2.7
 // @description  增强 Steam 库存、市场和交易报价页面（简体中文汉化版）。
 // @match        https://steamcommunity.com/id/*/inventory*
 // @match        https://steamcommunity.com/profiles/*/inventory*
@@ -2883,7 +2883,7 @@
                 <a class="btn_green_white_innerfade btn_medium_wide sell_manual" style="display:none"><span>手动出售</span></a>
                 <a class="btn_green_white_innerfade btn_medium_wide sell_selected_market_price" style="display:none"><span>按市场价出售所选</span></a>
                 <a class="btn_darkblue_white_innerfade btn_medium_wide custom_sell_selected_duplicates" style="display:none"><span>自定义价出售所选重复物品</span></a>
-                <div class="see_inventory_hint">提示：单击物品即可选中（再点一次取消），Shift+单击可连续选中。</div>
+                <div class="see_inventory_hint">提示：单击物品即可选中（再点一次取消）；已选物品显示白框与 ✓ 标记，未选中的会变暗；Shift+单击可连续选中。</div>
             `;
 
             if (showMiscOptions) {
@@ -4921,7 +4921,10 @@
     //#region UI
     injectCss(`
         .ui-selected { outline: 2px dashed #FFFFFF; }
-        .itemHolder.ui-selected { outline: 2px solid #66c0f4; outline-offset: -2px; background: rgba(102, 192, 244, 0.18); }
+        .itemHolder { transition: opacity 0.12s ease; }
+        #inventories:has(.itemHolder.ui-selected) .itemHolder:not(.ui-selected) { opacity: 0.35; filter: saturate(0.5); }
+        .itemHolder.ui-selected { position: relative; outline: 3px solid #FFFFFF !important; outline-offset: -3px; background: rgba(255, 255, 255, 0.22) !important; box-shadow: 0 0 0 2px #1b2838, 0 0 12px 2px rgba(255, 255, 255, 0.9) !important; z-index: 5; }
+        .itemHolder.ui-selected::after { content: '✓'; position: absolute; top: 0; right: 0; z-index: 20; width: 22px; height: 22px; line-height: 22px; text-align: center; background: #FFFFFF; color: #1b2838; font-size: 15px; font-weight: 700; border-radius: 0 0 0 8px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.7); pointer-events: none; }
         #logger { color: #767676; font-size: 12px;margin-top:16px; max-height: 200px; overflow-y: auto; }
         .trade_offer_sum { color: #767676; font-size: 12px; margin-top:8px; user-select: text; }
         .trade_offer_buttons { margin-top: 12px; }
