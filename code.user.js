@@ -4,7 +4,7 @@
 // @namespace    https://github.com/Nuklon
 // @author       Nuklon, ncbsz (中文版维护)
 // @license      MIT
-// @version      7.3.2.5
+// @version      7.3.2.6
 // @description  增强 Steam 库存、市场和交易报价页面（简体中文汉化版）。
 // @match        https://steamcommunity.com/id/*/inventory*
 // @match        https://steamcommunity.com/profiles/*/inventory*
@@ -2497,7 +2497,6 @@
         // Initialize the inventory UI.
         function initializeInventoryUI() {
             const isOwnInventory = unsafeWindow.g_ActiveUser.strSteamId == unsafeWindow.g_steamID;
-            let previousSelection = -1; // To store the index of the previous selection.
             updateInventoryUI(isOwnInventory);
 
             $('.games_list_tabs').on('click', '*', () => {
@@ -2510,33 +2509,38 @@
                 return;
             }
 
-            // Steam adds 'display:none' to items while searching. These should not be selected while using shift/ctrl.
-            const filter = '.itemHolder:not([style*=none])';
-            $('#inventories').selectable({
-                filter: filter,
-                selecting: function (e, ui) {
-                    // Get selected item index.
-                    const selectedIndex = $(ui.selecting.tagName, e.target).index(ui.selecting);
+            // 单击物品即切换选中状态（再点一次取消）；Shift+单击从上次点击项开始连续选中。
+            const itemFilter = '.itemHolder:not([style*=none])';
+            let lastClickedHolder = null;
 
-                    // If shift key was pressed and there is previous - select them all.
-                    if (e.shiftKey && previousSelection > -1) {
-                        $(ui.selecting.tagName, e.target).
-                            slice(
-                                Math.min(previousSelection, selectedIndex),
-                                1 + Math.max(previousSelection, selectedIndex)
-                            ).each(function () {
-                                if ($(this).is(filter)) {
-                                    $(this).addClass('ui-selected');
-                                }
-                            });
-                        previousSelection = -1; // Reset previous.
-                    } else {
-                        previousSelection = selectedIndex; // Save previous.
-                    }
-                },
-                selected: function () {
-                    updateButtons();
+            $('#inventories').off('mousedown.seeInventorySelect').on('mousedown.seeInventorySelect', '.itemHolder', function (e) {
+                if (e.which && e.which !== 1) {
+                    return;
                 }
+
+                const $holder = $(this);
+                if (!$holder.is(itemFilter)) {
+                    return;
+                }
+
+                if (e.shiftKey && lastClickedHolder != null) {
+                    const $holders = $holder.closest('.inventory_page').find(itemFilter);
+                    const anchorIndex = $holders.index(lastClickedHolder);
+                    const currentIndex = $holders.index($holder);
+
+                    if (anchorIndex > -1 && currentIndex > -1) {
+                        const start = Math.min(anchorIndex, currentIndex);
+                        const end = Math.max(anchorIndex, currentIndex);
+                        $holders.slice(start, end + 1).addClass('ui-selected');
+                    } else {
+                        $holder.toggleClass('ui-selected');
+                    }
+                } else {
+                    $holder.toggleClass('ui-selected');
+                    lastClickedHolder = $holder;
+                }
+
+                updateButtons();
             });
 
             if (typeof unsafeWindow.CInventory !== 'undefined') {
@@ -2879,6 +2883,7 @@
                 <a class="btn_green_white_innerfade btn_medium_wide sell_manual" style="display:none"><span>手动出售</span></a>
                 <a class="btn_green_white_innerfade btn_medium_wide sell_selected_market_price" style="display:none"><span>按市场价出售所选</span></a>
                 <a class="btn_darkblue_white_innerfade btn_medium_wide custom_sell_selected_duplicates" style="display:none"><span>自定义价出售所选重复物品</span></a>
+                <div class="see_inventory_hint">提示：单击物品即可选中（再点一次取消），Shift+单击可连续选中。</div>
             `;
 
             if (showMiscOptions) {
@@ -4916,6 +4921,7 @@
     //#region UI
     injectCss(`
         .ui-selected { outline: 2px dashed #FFFFFF; }
+        .itemHolder.ui-selected { outline: 2px solid #66c0f4; outline-offset: -2px; background: rgba(102, 192, 244, 0.18); }
         #logger { color: #767676; font-size: 12px;margin-top:16px; max-height: 200px; overflow-y: auto; }
         .trade_offer_sum { color: #767676; font-size: 12px; margin-top:8px; user-select: text; }
         .trade_offer_buttons { margin-top: 12px; }
@@ -4952,6 +4958,7 @@
 
         .see_inventory_buttons {display:flex;flex-wrap:wrap;gap:10px;align-items:start;}
         .see_inventory_buttons > .see_inventory_buttons, .see_inventory_buttons > #inventory_items_spinner {flex-basis: 100%;}
+        .see_inventory_hint { flex-basis: 100%; color: #8f98a0; font-size: 12px; margin-top: 2px; }
         #see_market_progress { display: block; width: 50%; height: 20px; }
         #see_market_progress[hidden] { visibility: hidden; }
 
